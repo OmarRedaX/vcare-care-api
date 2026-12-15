@@ -189,7 +189,7 @@ check "  Content-Type" "application/json" "$(ctype)"
 check "  X-Request-Id echoes the sent id" "$(rid)" "$(header X-Request-Id)"
 
 check "GET /api/health/ready -> 200" 200 "$(call GET "$PUBLIC_URL/api/health/ready")"
-check "  body" '{"status":"ok","checks":{"database":"up","redis":"up"}}' "$(body)"
+check "  body" '{"status":"ok","checks":{"database":"up","redis":"up","identityJwks":"up"}}' "$(body)"
 check "  Cache-Control" "no-store" "$(header Cache-Control)"
 check "  X-Request-Id echoes the sent id" "$(rid)" "$(header X-Request-Id)"
 
@@ -198,7 +198,7 @@ check "  body" '{"status":"ok"}' "$(body)"
 check "  Cache-Control" "no-store" "$(header Cache-Control)"
 
 check "GET /internal/health/ready -> 200" 200 "$(call GET "$INTERNAL_URL/internal/health/ready")"
-check "  body" '{"status":"ok","checks":{"database":"up","redis":"up"}}' "$(body)"
+check "  body" '{"status":"ok","checks":{"database":"up","redis":"up","identityJwks":"up"}}' "$(body)"
 check "  Cache-Control" "no-store" "$(header Cache-Control)"
 check "  Content-Type" "application/json" "$(ctype)"
 
@@ -403,10 +403,10 @@ if [ "$RUN_INFRA_CASES" = "1" ]; then
   dc stop redis >/dev/null 2>&1
   wait_ready '"redis":"down"' 20 || true
   check "public readiness -> 200" 200 "$(call GET "$PUBLIC_URL/api/health/ready")"
-  check "  body" '{"status":"degraded","checks":{"database":"up","redis":"down"}}' "$(body)"
+  check "  body" '{"status":"degraded","checks":{"database":"up","redis":"down","identityJwks":"up"}}' "$(body)"
   check "  Cache-Control" "no-store" "$(header Cache-Control)"
   check "internal readiness -> 200" 200 "$(call GET "$INTERNAL_URL/internal/health/ready")"
-  check "  body" '{"status":"degraded","checks":{"database":"up","redis":"down"}}' "$(body)"
+  check "  body" '{"status":"degraded","checks":{"database":"up","redis":"down","identityJwks":"up"}}' "$(body)"
   check "public liveness -> 200 ok" '200 {"status":"ok"}' "$(call GET "$PUBLIC_URL/api/health/live") $(body)"
   check "internal liveness -> 200 ok" '200 {"status":"ok"}' "$(call GET "$INTERNAL_URL/internal/health/live") $(body)"
   check "404 envelope still served" 404 "$(call GET "$PUBLIC_URL/api/nope")"
@@ -414,9 +414,9 @@ if [ "$RUN_INFRA_CASES" = "1" ]; then
   section "I. Redis restarted -> ok"
   dc start redis >/dev/null 2>&1
   wait_ready '"redis":"up"' 30 || true
-  check "public readiness -> 200 ok" '200 {"status":"ok","checks":{"database":"up","redis":"up"}}' \
+  check "public readiness -> 200 ok" '200 {"status":"ok","checks":{"database":"up","redis":"up","identityJwks":"up"}}' \
     "$(call GET "$PUBLIC_URL/api/health/ready") $(body)"
-  check "internal readiness -> 200 ok" '200 {"status":"ok","checks":{"database":"up","redis":"up"}}' \
+  check "internal readiness -> 200 ok" '200 {"status":"ok","checks":{"database":"up","redis":"up","identityJwks":"up"}}' \
     "$(call GET "$INTERNAL_URL/internal/health/ready") $(body)"
   sleep 1
   logs_since "$T_REDIS" > "$TMP/redis.log"
@@ -430,12 +430,12 @@ if [ "$RUN_INFRA_CASES" = "1" ]; then
   dc stop postgres >/dev/null 2>&1
   wait_ready '"database":"down"' 20 || true
   check "public readiness -> 503" 503 "$(call GET "$PUBLIC_URL/api/health/ready")"
-  check "  body" '{"status":"down","checks":{"database":"down","redis":"up"}}' "$(body)"
+  check "  body" '{"status":"down","checks":{"database":"down","redis":"up","identityJwks":"up"}}' "$(body)"
   check "  Cache-Control" "no-store" "$(header Cache-Control)"
   check "  X-Request-Id echoes the sent id" "$(rid)" "$(header X-Request-Id)"
   PG_503_RID="$(rid)"
   check "internal readiness -> 503" 503 "$(call GET "$INTERNAL_URL/internal/health/ready")"
-  check "  body" '{"status":"down","checks":{"database":"down","redis":"up"}}' "$(body)"
+  check "  body" '{"status":"down","checks":{"database":"down","redis":"up","identityJwks":"up"}}' "$(body)"
   check "public liveness still -> 200 ok" '200 {"status":"ok"}' "$(call GET "$PUBLIC_URL/api/health/live") $(body)"
   check "internal liveness still -> 200 ok" '200 {"status":"ok"}' "$(call GET "$INTERNAL_URL/internal/health/live") $(body)"
   check "404 envelope still served (no 500)" 404 "$(call GET "$PUBLIC_URL/api/nope")"
@@ -454,9 +454,9 @@ if [ "$RUN_INFRA_CASES" = "1" ]; then
   section "K. Postgres restarted -> ok"
   dc start postgres >/dev/null 2>&1
   wait_ready '"status":"ok"' 60 || true
-  check "public readiness -> 200 ok" '200 {"status":"ok","checks":{"database":"up","redis":"up"}}' \
+  check "public readiness -> 200 ok" '200 {"status":"ok","checks":{"database":"up","redis":"up","identityJwks":"up"}}' \
     "$(call GET "$PUBLIC_URL/api/health/ready") $(body)"
-  check "internal readiness -> 200 ok" '200 {"status":"ok","checks":{"database":"up","redis":"up"}}' \
+  check "internal readiness -> 200 ok" '200 {"status":"ok","checks":{"database":"up","redis":"up","identityJwks":"up"}}' \
     "$(call GET "$INTERNAL_URL/internal/health/ready") $(body)"
 else
   section "H-K. Infrastructure cases skipped"
