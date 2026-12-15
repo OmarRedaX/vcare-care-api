@@ -158,7 +158,20 @@ export const envSchema = z
         EMAIL_PROVIDER_API_KEY: z.string().min(1).optional(),
         EMAIL_PROVIDER_FROM: z.email().optional(),
         EMAIL_PROVIDER_BASE_URL: urlWithScheme(["http:", "https:"], "http(s)").default("https://api.resend.com"),
+        /** LLM features (ADR 0033, ADR 0035). `off` (default) is the kill switch: no text leaves Care. `fake` is refused in production. */
+        AI_PROVIDER: z.enum(["off", "fake", "openai"]).default("off"),
+        /** SECRET (project-scoped key): required for `openai`, never logged, no default. */
+        OPENAI_API_KEY: z.string().min(1).optional(),
+        OPENAI_MODEL: z.string().min(1).max(128).optional(),
+        /** Input plus output tokens per UTC day across all AI features. */
+        AI_DAILY_TOKEN_BUDGET: z.coerce.number().int().min(0).default(2_000_000),
+        AI_TRIAGE_GLOBAL_PER_MINUTE: z.coerce.number().int().min(1).max(10_000).default(60),
+        /** Must be unset: the OpenAI SDK would read them and send clinical text elsewhere or with extra headers. */
+        OPENAI_BASE_URL: z.string().optional(),
+        OPENAI_CUSTOM_HEADERS: z.string().optional(),
         AUDIT_PARTITION_MONTHS_AHEAD: z.coerce.number().int().min(1).max(12).default(2),
+        /** Audit partitions older than this many months are detached, never dropped (ADR 0036). The database function refuses under 72 too. */
+        AUDIT_RETENTION_MONTHS: z.coerce.number().int().min(72).max(1200).default(72),
         CORS_ORIGINS: corsOrigins,
         LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
         RATE_LIMIT_FALLBACK_DIVISOR: z.coerce.number().int().min(1).default(2),
@@ -240,6 +253,17 @@ export const envSchema = z
             if (!value.EMAIL_PROVIDER_BASE_URL.startsWith("https://")) {
                 ctx.addIssue({ code: "custom", path: ["EMAIL_PROVIDER_BASE_URL"], message: "must be https when NODE_ENV is production" });
             }
+        }
+        if (value.AI_PROVIDER === "openai") {
+            for (const key of ["OPENAI_API_KEY", "OPENAI_MODEL"] as const) {
+                if (value[key] === undefined) ctx.addIssue({ code: "custom", path: [key], message: "required when AI_PROVIDER is openai" });
+            }
+        }
+        if (value.AI_PROVIDER === "fake" && value.NODE_ENV === "production") {
+            ctx.addIssue({ code: "custom", path: ["AI_PROVIDER"], message: "fake is not allowed when NODE_ENV is production" });
+        }
+        for (const key of ["OPENAI_BASE_URL", "OPENAI_CUSTOM_HEADERS"] as const) {
+            if (value[key] !== undefined) ctx.addIssue({ code: "custom", path: [key], message: "must be unset" });
         }
         if (value.NODE_ENV === "production" && value.LOG_LEVEL === "debug") {
             ctx.addIssue({

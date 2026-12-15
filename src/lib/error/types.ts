@@ -26,6 +26,7 @@ export type ErrorCode =
     | "ScheduleConflictsUnconfirmed"
     | "IdentityUnavailable"
     | "VideoUnavailable"
+    | "AiUnavailable"
     | "IdempotencyConflict"
     | "NotFound"
     | "Conflict"
@@ -60,6 +61,7 @@ export const ERROR_CODES = [
     "ScheduleConflictsUnconfirmed",
     "IdentityUnavailable",
     "VideoUnavailable",
+    "AiUnavailable",
     "IdempotencyConflict",
     "NotFound",
     "Conflict",

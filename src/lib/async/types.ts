@@ -7,3 +7,17 @@ export interface SingleFlight<K, V> {
     /** Keys currently in flight. */
     size(): number;
 }
+
+export type BreakerState = "closed" | "open" | "half_open";
+
+export interface CircuitBreakerOptions {
+    /** Consecutive failures that open the breaker. */
+    failureThreshold: number;
+    /** Open period before one half-open probe is admitted. */
+    openMs: number;
+    /** Warn line and metric name on opening (snake_case). */
+    openedEvent: string;
+    /** Info line on closing. */
+    closedEvent: string;
+    now?: () => number;
+}

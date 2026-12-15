@@ -4,9 +4,9 @@ owner: care-team
 service: care-service
 status: draft
 diataxis: reference
-last_verified: 2026-10-29
+last_verified: 2026-12-14
 tags: [data-model, postgresql, schema, indexes, erd]
-related: [help-articles-spec, scheduling-slots, clinical-records, integration, file-handling, records-spec, record-attachments-spec, access-spec, specialties-spec, doctors-spec, adr-0018-db-role-split-explicit-grants-partition-function, adr-0002-slots-never-stored, adr-0003-db-exclusion-constraint, adr-0013-verified-direct-upload-lifecycle]
+related: [help-articles-spec, scheduling-slots, clinical-records, integration, file-handling, records-spec, record-attachments-spec, access-spec, specialties-spec, doctors-spec, adr-0018-db-role-split-explicit-grants-partition-function, adr-0002-slots-never-stored, adr-0003-db-exclusion-constraint, adr-0013-verified-direct-upload-lifecycle, ai-assist, adr-0036-ai-and-audit-retention]
 ---
 
 # Data Model — care-service
@@ -16,7 +16,7 @@ PostgreSQL 17, one database owned by Care. **Built so far:** foundation (2026-09
 `NOLOGIN` group role `vcare_app`), `create_audit_logs`, `create_audit_logs_ensure_partitions` (see `audit_logs`
 below); specialties (2026-10-04) — `20261004120000_create_specialties`, `20261004120100_seed_specialties_starter_catalog`
 (see `specialties` below); doctors (2026-10-05) — `20261005120000_create_doctor_profiles`,
-`20261005120100_create_doctor_languages`, `20261005120200_create_doctor_specialties`; verification (2026-10-08) — `20261007120000_create_upload_intents`, `20261007120100_create_verification_documents`, `20261007120200_create_identity_sync_jobs`, `20261007120300_add_verification_queue_index` (see `verification_documents`, `upload_intents`, `identity_sync_jobs` below; each grants `vcare_app` explicitly: `upload_intents` SELECT, INSERT, UPDATE, DELETE; `verification_documents` and `identity_sync_jobs` SELECT, INSERT, UPDATE, never DELETE); schedules (2026-10-09) — `20261008120000_create_working_hours`, `20261008120100_create_schedule_exceptions`, `20261008120200_create_consultation_types` (see `working_hours`, `schedule_exceptions`, `consultation_types` below; each grants `vcare_app` SELECT, INSERT, UPDATE and sequence USAGE, never DELETE or TRUNCATE); patients (2026-10-11) — `20261011120000_create_patient_profiles`; consultations (2026-10-12) — `20261011130000_create_consultations` (grants `SELECT, INSERT, UPDATE`, no `DELETE`), `20261011130100_create_notification_outbox` (insert side only: grants `SELECT, INSERT`; see `consultations` and `notification_outbox` below); records (2026-10-18) — `20261017120000_create_medical_records` (table, lock `CHECK`, trigger, column-level `UPDATE` grant), `20261017120100_create_medical_record_amendments` (append-only by grant), `20261017120200_add_consultations_follow_up_fk` (the deferred FK; no table); see `medical_records` and `medical_record_amendments` below; record-attachments (2026-10-20) — `20261018120000_create_record_attachments` (table, partial index, delete-after-lock trigger, column-level grants), `20261018120100_comment_upload_intents_description` (a column comment only); see `record_attachments` and `upload_intents` below; availability slice 2 (2026-10-23) — `20261021120000_add_doctor_discovery_indexes` (three indexes on existing tables, no table, column, constraint or grant change; see `doctor_profiles` and `doctor_languages` below); help-articles (2026-10-29) — `20261029120000_create_help_articles` (see `help_articles` below; grants `vcare_app` `SELECT, INSERT, UPDATE` and sequence `USAGE`, never `DELETE` or `TRUNCATE`). `knex_migrations` records migration names without the file extension. Every table below is built; the DDL is written in the style migrations
+`20261005120100_create_doctor_languages`, `20261005120200_create_doctor_specialties`; verification (2026-10-08) — `20261007120000_create_upload_intents`, `20261007120100_create_verification_documents`, `20261007120200_create_identity_sync_jobs`, `20261007120300_add_verification_queue_index` (see `verification_documents`, `upload_intents`, `identity_sync_jobs` below; each grants `vcare_app` explicitly: `upload_intents` SELECT, INSERT, UPDATE, DELETE; `verification_documents` and `identity_sync_jobs` SELECT, INSERT, UPDATE, never DELETE); schedules (2026-10-09) — `20261008120000_create_working_hours`, `20261008120100_create_schedule_exceptions`, `20261008120200_create_consultation_types` (see `working_hours`, `schedule_exceptions`, `consultation_types` below; each grants `vcare_app` SELECT, INSERT, UPDATE and sequence USAGE, never DELETE or TRUNCATE); patients (2026-10-11) — `20261011120000_create_patient_profiles`; consultations (2026-10-12) — `20261011130000_create_consultations` (grants `SELECT, INSERT, UPDATE`, no `DELETE`), `20261011130100_create_notification_outbox` (insert side only: grants `SELECT, INSERT`; see `consultations` and `notification_outbox` below); records (2026-10-18) — `20261017120000_create_medical_records` (table, lock `CHECK`, trigger, column-level `UPDATE` grant), `20261017120100_create_medical_record_amendments` (append-only by grant), `20261017120200_add_consultations_follow_up_fk` (the deferred FK; no table); see `medical_records` and `medical_record_amendments` below; record-attachments (2026-10-20) — `20261018120000_create_record_attachments` (table, partial index, delete-after-lock trigger, column-level grants), `20261018120100_comment_upload_intents_description` (a column comment only); see `record_attachments` and `upload_intents` below; availability slice 2 (2026-10-23) — `20261021120000_add_doctor_discovery_indexes` (three indexes on existing tables, no table, column, constraint or grant change; see `doctor_profiles` and `doctor_languages` below); help-articles (2026-10-29) — `20261029120000_create_help_articles` (see `help_articles` below; grants `vcare_app` `SELECT, INSERT, UPDATE` and sequence `USAGE`, never `DELETE` or `TRUNCATE`); ai-assist (2026-12-12 and 13) — `20261212120000_create_ai_usage_daily`, `20261212120100_add_followup_reason_urgent_review`, `20261212130000_create_ai_drafts`, `20261212140000_add_ai_retention_grants_and_indexes`, `20261212140100_create_audit_logs_detach_partitions`, `20261213090000_add_ai_drafts_parse_cap_index` (see `ai_drafts`, `ai_usage_daily` and `audit_logs` below). `knex_migrations` records migration names without the file extension. Every table below is built; the DDL is written in the style migrations
 use (`knex.raw`, see the `write-migration` skill). Conventions:
 
 - `id BIGSERIAL` everywhere; FKs `BIGINT` with named constraints and a leading-column index.
@@ -50,6 +50,7 @@ erDiagram
     medical_records ||--o{ medical_record_amendments : "corrected by"
     medical_records ||--o{ record_attachments : has
     medical_records ||--o{ consultations : "follow-up of"
+    consultations ||--o{ ai_drafts : "drafted for"
     patient_profiles }o..o{ consultations : "patient_user_id (logical)"
     doctor_profiles }o..o{ consultations : "doctor_user_id (logical)"
 ```
@@ -134,7 +135,7 @@ CREATE TABLE doctor_profiles (
 
 -- One live profile per doctor account. Serves every /doctors/me/* policy lookup:
 --   SELECT … FROM doctor_profiles WHERE user_id = $auth.userId AND deleted_at IS NULL
--- and GET /doctors/:doctorUserId, /internal/doctors/:userId/summary, PATCH /admin/doctors/:doctorUserId/suspend.
+-- and GET /doctors/:doctorUserId, PATCH /admin/doctors/:doctorUserId/suspend (and /internal/doctors/:userId/summary, designed, not built).
 CREATE UNIQUE INDEX uq_doctor_profiles_user_id ON doctor_profiles (user_id) WHERE deleted_at IS NULL;
 
 -- Search candidate set (Domain rule 6) ordered/filtered by fee:
@@ -365,7 +366,7 @@ CREATE TABLE consultations (
     CONSTRAINT chk_consultations_cancel_shape
         CHECK ((status = 'cancelled') = (cancelled_at IS NOT NULL AND cancelled_by IS NOT NULL)),
     CONSTRAINT chk_consultations_followup_reason
-        CHECK (followup_reason IS NULL OR followup_reason IN ('doctor_suspended', 'schedule_blocked')),
+        CHECK (followup_reason IS NULL OR followup_reason IN ('doctor_suspended', 'schedule_blocked', 'urgent_review')),
     CONSTRAINT uq_consultations_idempotency UNIQUE (patient_user_id, idempotency_key)
 );
 
@@ -426,7 +427,7 @@ ALTER TABLE consultations ADD CONSTRAINT fk_consultations_follow_up_of_record_id
 no route sets `deleted_at`). Reads that render a list item use the explicit `CONSULTATION_LIST_COLUMNS` projection (21 columns): it omits
 `complaint_text`, `request_hash`, `idempotency_key`, `room_id`, the reminder marks, `no_show_marked_at` and `cancelled_by_user_id`, so clinical text is
 not even read by a bulk list; get-one and the write paths use `CONSULTATION_COLUMNS`. Flagging (`needs_admin_followup`, `followup_reason`) skips rows
-already flagged with the same reason, so a schedule-change flag notifies a patient once. Detail: [consultations spec](../consultations/spec.md) section 2.
+already flagged with the same reason, so a schedule-change flag notifies a patient once. `urgent_review` (added by migration `20261212120100`, `NOT VALID` then `VALIDATE`) is kept or restored by a reschedule ([consultation-lifecycle.md](./consultation-lifecycle.md)). Detail: [consultations spec](../consultations/spec.md) section 2.
 Status updates are guarded: `UPDATE … SET status=$new WHERE id=$1 AND status = ANY($allowedFrom)` — zero rows
 updated means `409 InvalidTransition` (Domain rule 9). SQLSTATE `23P01` on insert or reschedule maps to
 `409 SlotUnavailable`.
@@ -663,6 +664,87 @@ CREATE UNIQUE INDEX uq_help_articles_audience_title ON help_articles (audience, 
 ```
 As built (spec decision HA-D12): the earlier design index `(audience, category, published_at DESC, id DESC)` is replaced by `idx_help_articles_audience_published_at_id`, because with `category` second in the key the unfiltered reader list could not read the index in order; a `category` filter is applied to the in-order scan (four categories). Both list queries are EXPLAINed in `tests/integration/help-articles-schema.test.ts`. The unique index is a partial unique **index** (a partial unique cannot be a table constraint); Postgres reports its name as `error.constraint`. `COMMENT ON TABLE` and four `COMMENT ON COLUMN` statements (`body`, `published_at`, `created_by`, `updated_by`) document the rules in the catalog. The migration body avoids the question-mark character (`knex.raw` reads a bare one as a binding).
 
+## `ai_drafts`
+**Built by `ai-assist` (2026-12-12)** — migration `20261212130000_create_ai_drafts`; job queue and result store in one
+table ([ADR 0034](../adr/0034-ai-drafts-table-and-worker-generation.md)). `content` is clinical text. Rows are never
+deleted (no `deleted_at`); retention sets `content` to `NULL` and stamps `content_purged_at`.
+```sql
+CREATE TABLE ai_drafts (
+    id                    BIGSERIAL PRIMARY KEY,
+    consultation_id       BIGINT      NOT NULL,
+    kind                  VARCHAR(32) NOT NULL,
+    status                VARCHAR(16) NOT NULL,
+    content               JSONB,                      -- never logged, never shown to patients or admins
+    is_red_flag           BOOLEAN     NOT NULL,
+    model                 VARCHAR(128),
+    prompt_version        VARCHAR(64),
+    input_tokens          INT,
+    output_tokens         INT,
+    attempts              SMALLINT    NOT NULL,
+    output_rejections     SMALLINT    NOT NULL,
+    next_attempt_at       TIMESTAMPTZ NOT NULL,
+    locked_until          TIMESTAMPTZ,                -- worker lease
+    failure_code          VARCHAR(32),
+    requested_by_user_id  BIGINT      NOT NULL,       -- Identity user id: patient (parse) or doctor (summary)
+    reviewed_by_user_id   BIGINT,                     -- Identity user id
+    reviewed_at           TIMESTAMPTZ,
+    content_purged_at     TIMESTAMPTZ,
+    created_at            TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at            TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT fk_ai_drafts_consultation_id FOREIGN KEY (consultation_id) REFERENCES consultations (id) ON DELETE RESTRICT,
+    CONSTRAINT chk_ai_drafts_kind CHECK (kind IN ('complaint_parse', 'pre_consultation_summary')),
+    CONSTRAINT chk_ai_drafts_status CHECK (status IN ('pending', 'ready', 'failed', 'skipped', 'confirmed', 'rejected')),
+    CONSTRAINT chk_ai_drafts_content_object CHECK (content IS NULL OR jsonb_typeof(content) = 'object'),
+    CONSTRAINT chk_ai_drafts_content_size CHECK (content IS NULL OR octet_length(content::text) <= 32768),
+    CONSTRAINT chk_ai_drafts_content_status CHECK (content IS NULL OR status IN ('ready', 'confirmed', 'rejected')),
+    CONSTRAINT chk_ai_drafts_content_present
+        CHECK (status NOT IN ('ready', 'confirmed', 'rejected') OR content IS NOT NULL OR content_purged_at IS NOT NULL),
+    CONSTRAINT chk_ai_drafts_content_purged CHECK (content_purged_at IS NULL OR content IS NULL),
+    CONSTRAINT chk_ai_drafts_review
+        CHECK ((status IN ('confirmed', 'rejected')) = (reviewed_by_user_id IS NOT NULL AND reviewed_at IS NOT NULL)),
+    CONSTRAINT chk_ai_drafts_counters CHECK (attempts BETWEEN 0 AND 3 AND output_rejections BETWEEN 0 AND 2)
+);
+-- One pending job per consultation and kind; also the race guard of the summary request
+CREATE UNIQUE INDEX uq_ai_drafts_consultation_id_kind_pending ON ai_drafts (consultation_id, kind) WHERE status = 'pending';
+-- FK index; the draft list (keyset on created_at, id) and the generation count
+CREATE INDEX idx_ai_drafts_consultation_id_created_at_id ON ai_drafts (consultation_id, created_at, id);
+-- Worker claim: status = 'pending' AND next_attempt_at <= NOW() ... FOR UPDATE SKIP LOCKED
+CREATE INDEX idx_ai_drafts_pending_next_attempt_at ON ai_drafts (next_attempt_at, id) WHERE status = 'pending';
+-- Retention purge of never-confirmed and of confirmed text
+CREATE INDEX idx_ai_drafts_unconfirmed_content ON ai_drafts (consultation_id)
+    WHERE content IS NOT NULL AND status IN ('ready', 'rejected');
+CREATE INDEX idx_ai_drafts_confirmed_reviewed_at ON ai_drafts (reviewed_at) WHERE status = 'confirmed' AND content IS NOT NULL;
+-- Cap of 5 parse jobs per patient per 24 h
+CREATE INDEX idx_ai_drafts_parse_requester_created_at ON ai_drafts (requested_by_user_id, created_at)
+    WHERE kind = 'complaint_parse';
+GRANT SELECT, INSERT, UPDATE ON ai_drafts TO vcare_app;          -- no DELETE
+GRANT USAGE ON SEQUENCE ai_drafts_id_seq TO vcare_app;
+```
+
+## `ai_usage_daily`
+**Built by `ai-assist`** — migration `20261212120000_create_ai_usage_daily`. Daily counters for the token budget and
+metrics: no person ids and no text.
+```sql
+CREATE TABLE ai_usage_daily (
+    id             BIGSERIAL PRIMARY KEY,
+    usage_date     DATE        NOT NULL,              -- UTC day, from the application clock
+    feature        VARCHAR(32) NOT NULL,
+    requests       INT         NOT NULL,
+    failures       INT         NOT NULL,
+    input_tokens   BIGINT      NOT NULL,
+    output_tokens  BIGINT      NOT NULL,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    -- budget read (WHERE usage_date = $1), the upsert, and the retention delete (usage_date < $1)
+    CONSTRAINT uq_ai_usage_daily_usage_date_feature UNIQUE (usage_date, feature),
+    CONSTRAINT chk_ai_usage_daily_feature CHECK (feature IN ('triage', 'complaint_parse', 'pre_consultation_summary')),
+    CONSTRAINT chk_ai_usage_daily_counters CHECK (requests >= 0 AND failures >= 0 AND input_tokens >= 0 AND output_tokens >= 0)
+);
+GRANT SELECT, INSERT, UPDATE ON ai_usage_daily TO vcare_app;
+GRANT USAGE ON SEQUENCE ai_usage_daily_id_seq TO vcare_app;
+GRANT DELETE ON ai_usage_daily TO vcare_app;   -- migration 20261212140000: the recorded exception (ADR 0036), counters older than 2 years
+```
+
 ## `audit_logs`
 **Built by `access` (2026-10-02)** — migrations `20261002120100_create_audit_logs` and
 `20261002120200_create_audit_logs_ensure_partitions`, amended by its fix-review (2026-10-03):
@@ -701,7 +783,7 @@ GRANT SELECT, INSERT (actor_user_id, actor_role, action, entity_type, entity_id,
 GRANT SELECT, INSERT (actor_user_id, actor_role, action, entity_type, entity_id, request_id, metadata) ON audit_logs_default TO vcare_app;
 GRANT USAGE ON SEQUENCE audit_logs_id_seq TO vcare_app;
 
--- Owner-defined; the only SECURITY DEFINER object. Bounded 0..12, search_path pinned, lock_timeout 200 ms (20261003120100).
+-- Owner-defined SECURITY DEFINER. Bounded 0..12, search_path pinned, lock_timeout 200 ms (20261003120100).
 -- Creates audit_logs_yYYYYmMM for the current UTC month + p_months_ahead as a standalone table
 -- (LIKE audit_logs INCLUDING DEFAULTS INCLUDING CONSTRAINTS), ATTACHes it (SHARE UPDATE EXCLUSIVE on the parent: never
 -- blocks audit inserts), and grants the same SELECT + column-level INSERT to vcare_app.
@@ -715,6 +797,14 @@ SELECT partition_name, created FROM audit_logs_ensure_partitions(2);   -- the mi
 The three `chk_audit_logs_actor_user_id`, `chk_audit_logs_entity_id_positive`, and `chk_audit_logs_metadata_size`
 checks turn `lib/audit` validation rules into database guarantees (the recorder itself caps metadata at 2 KB, ≤ 20
 flat scalar keys, no redacted key names).
+
+**Retention — built by `ai-assist` (2026-12-12, [ADR 0036](../adr/0036-ai-and-audit-retention.md))**: migration
+`20261212140100_create_audit_logs_detach_partitions` adds `audit_logs_detach_partitions(p_retention_months integer)
+RETURNS text`, the second owner-defined `SECURITY DEFINER` function (`search_path` pinned, `lock_timeout` 200 ms,
+`EXECUTE` for `vcare_app` only). One call detaches at most one monthly partition whose whole month is older than the
+retention, revokes all access of `vcare_app` to it and returns its name (`NULL` when nothing is due). It refuses an
+argument under 72 or over 1200, takes the cutoff from the database clock, and never drops a table or touches
+`audit_logs_default`. The `audit-retention` worker loop calls it daily with `AUDIT_RETENTION_MONTHS`.
 
 **Read indexes — built by the `audit` module** (migration `20261009120000_add_audit_logs_read_indexes`; decision D1, access spec §14.1: indexes exist only for a query in
 code). Created on the partitioned parent (they cascade to every partition, including the default, and to partitions attached later). Non-concurrent: on a table
@@ -824,3 +914,4 @@ rewrite as `DELETE ... USING (subquery)` so the outer relation is not scanned.
 - **Names, emails, phones, avatars** — hydrated from Identity with a 300 s Redis TTL; recipient emails for
   notifications are fetched at send time and held in worker memory only (hub ADR 0010).
 - **Signed URLs** — issued per request, never persisted.
+- **Triage text and result, prompts and raw model output** — never persisted; only validated draft content is stored (`ai_drafts`).

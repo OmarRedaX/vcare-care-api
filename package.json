@@ -38,6 +38,7 @@
     "jose": "6.2.12",
     "knex": "3.3.0",
     "luxon": "3.7.2",
+    "openai": "7.74.0",
     "pg": "8.23.0",
     "reflect-metadata": "0.2.2",
     "tsyringe": "4.10.0",

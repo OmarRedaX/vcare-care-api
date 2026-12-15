@@ -62,9 +62,10 @@ function setup(env: Partial<Env> = {}) {
     const enqueue = jest.fn().mockResolvedValue(undefined);
     const records = { isFollowUpTarget: jest.fn().mockResolvedValue(true) };
     const listener = { onConsultationChanged: jest.fn().mockImplementation(() => { events.push("listener"); return Promise.resolve(); }) };
+    const aiDrafts = { queueComplaintParse: jest.fn().mockResolvedValue(undefined), hasRedFlaggedParse: jest.fn().mockResolvedValue(false) };
     const service = new ConsultationsService(db, { record } as unknown as AuditRecorder,
         { BOOKING_HORIZON_DAYS: 60, CANCELLATION_POLICY_MINUTES: 120, ...env } as Env, clock,
-        doctors as never, schedules as never, { enqueue }, new ConsultationRowsService(db, logger, listener), records as never);
+        doctors as never, schedules as never, { enqueue }, new ConsultationRowsService(db, logger, listener), records as never, aiDrafts as never);
     const mocks = {
         findById: jest.spyOn(repo, "findById").mockResolvedValue(consultation()),
         findForUpdate: jest.spyOn(repo, "findByIdForUpdate").mockResolvedValue(consultation()),
@@ -75,7 +76,7 @@ function setup(env: Partial<Env> = {}) {
         reschedule: jest.spyOn(repo, "rescheduleRow").mockImplementation((_row, startsAt, endsAt) => Promise.resolve(consultation({ startsAt, endsAt }))),
         transition: jest.spyOn(repo, "applyTransition").mockImplementation((row, _from, to) => Promise.resolve(consultation({ ...row, status: to }))),
     };
-    return { service, db, transaction, trx, events, record, logger, logError, clock, doctors, schedules, enqueue, listener, records, mocks };
+    return { service, db, transaction, trx, events, record, logger, logError, clock, doctors, schedules, enqueue, listener, records, aiDrafts, mocks };
 }
 
 afterEach(() => { jest.restoreAllMocks(); });
@@ -243,6 +244,22 @@ describe("ConsultationsService.book", () => {
         expect(listener.onConsultationChanged).toHaveBeenCalledWith({ kind: "booked", doctorUserId: 202, consultationId: 7 });
         expect(events).toEqual(["commit", "listener"]);
         expect(result.patientUserId).toBe(101);
+    });
+
+    it("should insert flagged and audit after consultation.booked when the complaint matches a red flag", async () => {
+        const { service, mocks, record, trx } = setup();
+        await service.book(patient, bookInput({ complaintText: "SYNTHETIC chest pain" }), "k", "h");
+        expect(mocks.insert.mock.calls[0]?.[0].isUrgent).toBe(true);
+        expect(record.mock.calls.map((call) => (call[1] as { action: string }).action)).toEqual(["consultation.booked", "consultation.urgent_followup_flagged"]);
+        expect(record).toHaveBeenLastCalledWith(trx, { actor: { kind: "user", userId: 101, role: "patient" }, action: "consultation.urgent_followup_flagged",
+            entityType: "consultation", entityId: 7, metadata: { source: "keyword", listVersion: "red-flags.v3" } });
+    });
+
+    it("should not flag an ordinary complaint", async () => {
+        const { service, mocks, record } = setup();
+        await service.book(patient, bookInput(), "k", "h");
+        expect(mocks.insert.mock.calls[0]?.[0].isUrgent).toBe(false);
+        expect(record).toHaveBeenCalledTimes(1);
     });
 
     it("should take patient_user_id from the actor and never from the input", async () => {
@@ -415,6 +432,47 @@ describe("ConsultationsService.reschedule", () => {
         await expect(service.reschedule(patient, 7, { startsAtMs: NEW_START })).rejects.toMatchObject({ code: "InvalidTransition" });
         mocks.reschedule.mockRejectedValueOnce(exclusion());
         await expect(service.reschedule(patient, 7, { startsAtMs: NEW_START })).rejects.toMatchObject({ code: "SlotUnavailable" });
+    });
+
+    describe("red-flagged consultations", () => {
+        const flagAudits = (record: jest.Mock): unknown[] => record.mock.calls.map((call) => call[1] as { action: string })
+            .filter((entry) => entry.action === "consultation.urgent_followup_flagged");
+        const moved = (): ReturnType<typeof setup> => {
+            const built = setup();
+            built.schedules.resolveOpenDays.mockResolvedValue(newDay);
+            return built;
+        };
+
+        it.each([
+            ["the complaint matches the list", { complaintText: "synthetic chest pain", followupReason: "schedule_blocked" }, false],
+            ["its parse carries the flag", { followupReason: "doctor_suspended" }, true],
+            ["the flag had been cleared", { complaintText: "synthetic chest pain", followupReason: null }, false],
+        ] as const)("should restore urgent_review and audit it when %s", async (_name, changes, flaggedParse) => {
+            const { service, mocks, record, aiDrafts } = moved();
+            mocks.findForUpdate.mockResolvedValue(consultation({ ...changes, needsAdminFollowup: changes.followupReason !== null } as Partial<Consultation>));
+            aiDrafts.hasRedFlaggedParse.mockResolvedValue(flaggedParse);
+            await service.reschedule(patient, 7, { startsAtMs: NEW_START });
+            expect(mocks.reschedule.mock.calls[0]?.[3]).toBe(true);
+            expect(flagAudits(record)).toEqual([expect.objectContaining({ entityId: 7,
+                metadata: { source: "reschedule", previousReason: changes.followupReason } })]);
+        });
+
+        it("should keep an urgent_review flag without a second audit row", async () => {
+            const { service, mocks, record } = moved();
+            mocks.findForUpdate.mockResolvedValue(consultation({ complaintText: "synthetic chest pain", needsAdminFollowup: true,
+                followupReason: "urgent_review" } as Partial<Consultation>));
+            await service.reschedule(patient, 7, { startsAtMs: NEW_START });
+            expect(mocks.reschedule.mock.calls[0]?.[3]).toBe(true);
+            expect(flagAudits(record)).toEqual([]);
+        });
+
+        it("should pass no red flag and write no flag audit for an ordinary consultation", async () => {
+            const { service, mocks, record, aiDrafts } = moved();
+            await service.reschedule(patient, 7, { startsAtMs: NEW_START });
+            expect(aiDrafts.hasRedFlaggedParse).toHaveBeenCalledWith(7, expect.anything());
+            expect(mocks.reschedule.mock.calls[0]?.[3]).toBe(false);
+            expect(flagAudits(record)).toEqual([]);
+        });
     });
 
     it("should enqueue two rescheduled messages, audit only the reason length and notify after commit", async () => {

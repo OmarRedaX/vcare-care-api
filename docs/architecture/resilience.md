@@ -4,9 +4,9 @@ owner: care-team
 service: care-service
 status: draft
 diataxis: explanation
-last_verified: 2026-10-23
+last_verified: 2026-12-14
 tags: [resilience, retries, timeouts, idempotency, alerting, durable-jobs, outbox, postgres, redis]
-related: [integration, runbook, scheduling-slots, infrastructure, deployment, foundation-spec, adr-0004-cross-service-failure-policies, adr-0006-health-split-redis-tier-2, adr-0008-care-worker-component, adr-0011-notification-outbox-and-reminders, adr-0012-doctor-reinstatement, adr-0021-identity-sync-engine-module, adr-0026-discovery-degradation-when-redis-is-down, availability, admin-doctors-spec]
+related: [integration, runbook, scheduling-slots, infrastructure, deployment, foundation-spec, adr-0004-cross-service-failure-policies, adr-0006-health-split-redis-tier-2, adr-0008-care-worker-component, adr-0011-notification-outbox-and-reminders, adr-0012-doctor-reinstatement, adr-0021-identity-sync-engine-module, adr-0026-discovery-degradation-when-redis-is-down, availability, admin-doctors-spec, ai-assist]
 ---
 
 # Resilience
@@ -151,4 +151,5 @@ action. Reminders are produced by a 1-minute worker scan over `consultations` (`
 | Postgres | service unavailable; health 503 |
 | Video provider | join/start answer `503 VideoUnavailable` (`video_provider_failed` warn, code only); consultations remain in a valid state, repeating `join` repairs it; complete, no-show and cancel still work |
 | Email provider | notifications delayed only (outbox retries) |
+| LLM provider | triage and new summary requests `503 AiUnavailable` (keyword red-flag warnings still work); draft jobs retry then fail; booking, search and records unaffected; readiness never depends on it; `AI_PROVIDER=off` is the kill switch ([ai-assist.md](./ai-assist.md) §7) |
 | Object storage | direct uploads, `complete`, and downloads can fail; records' text remains readable (reading a record, including its attachment metadata, makes no storage call; intent creation and `download-url` sign locally and do not touch storage). A storage failure before commit leaves the intent open for retry; a short-transaction rollback also retains its quarantine bytes (ADR 0023). A failed post-commit quarantine delete is logged and the response succeeds; the 24 h lifecycle cleans it up. |

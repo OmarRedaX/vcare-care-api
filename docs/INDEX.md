@@ -4,7 +4,7 @@ owner: care-team
 service: care-service
 status: draft
 diataxis: reference
-last_verified: 2026-11-13
+last_verified: 2026-12-14
 tags: [index, router, care]
 related: [service-card, system-design, runbook, quickstart]
 ---
@@ -20,7 +20,7 @@ Diátaxis type — a label, not a folder tree.
 | [service-card.md](./service-card.md) | get the 30-second summary (owner, deps, endpoints, data) — synced to the hub | — |
 | [system-design.md](./system-design.md) | find the architecture shard for a concern | explanation |
 | [quickstart.md](./quickstart.md) | run the service locally for the first time (compose stack, migrate, health checks), call the slots endpoint; later, search and book a consultation | tutorial |
-| [runbook.md](./runbook.md) | respond to an alert, handle a `VideoUnavailable` 503, diagnose a record `RecordLocked` 409 or an audit-failure `500` on a record read, an attachment `AttachmentLimitReached` / `RecordLocked` 409 or a failed attachment upload (and roll back a dev database that ran the pre-merge records migrations), read a boot/shutdown log line (incl. the fake video provider refused in production), see how slots and search behave when Redis is down (`availability_listener_skipped`, `doctor_change_listener_failed`, `meta.degraded`), handle `AvailabilitySweepStale` / `AvailabilityDegradedHigh` or run `--once availability-sweep`, or perform an on-call task | how-to |
+| [runbook.md](./runbook.md) | respond to an alert, handle a `VideoUnavailable` 503, diagnose a record `RecordLocked` 409 or an audit-failure `500` on a record read, an attachment `AttachmentLimitReached` / `RecordLocked` 409 or a failed attachment upload (and roll back a dev database that ran the pre-merge records migrations), read a boot/shutdown log line (incl. the fake video provider refused in production), see how slots and search behave when Redis is down (`availability_listener_skipped`, `doctor_change_listener_failed`, `meta.degraded`), handle `AvailabilitySweepStale` / `AvailabilityDegradedHigh` or run `--once availability-sweep`, turn the AI features off, rotate the provider key or act on `ai_parse_capped`, `ai_draft_claim_failed`, `ai_retention_failed` or `audit_retention_failed`, or perform an on-call task | how-to |
 
 ## Architecture shards
 | Doc | Read it when you need to… | Lens |
@@ -40,6 +40,7 @@ Diátaxis type — a label, not a folder tree.
 | [architecture/availability.md](./architecture/availability.md) | understand how doctor discovery works: the slots endpoint and `slots:` cache (slice 1), search and the profile preview, the Redis rank index and free-map, the refresh and sweep worker loops, freshness and Redis-down degradation (slice 2), and the derived name index with the index-backed `name` filter (slice 3); all three slices built 2026-10-23 | explanation |
 | [architecture/capacity.md](./architecture/capacity.md) | check Care's load, compute, database, storage, Redis sizing, 10× check | explanation |
 | [architecture/file-handling.md](./architecture/file-handling.md) | understand document/attachment uploads (intent → S3 → verified complete), on-demand download URLs, bucket rules, contract changes, and the as-built verification deviations (§4a) and record-attachment specifics (§4b) | explanation |
+| [architecture/ai-assist.md](./architecture/ai-assist.md) | understand or change the LLM features: complaint triage and parse, pre-consultation summary, injection defences, limits, budget, audit and retention (built 2026-12-12; off by default, never run against real OpenAI) | explanation |
 | [architecture/future.md](./architecture/future.md) | see deferred work: events, Phase-2 AI (Care's side), scale, out of scope | explanation |
 
 ## Decisions (ADRs, append-only)
@@ -73,6 +74,11 @@ Diátaxis type — a label, not a folder tree.
 | [adr/0026-discovery-degradation-when-redis-is-down.md](./adr/0026-discovery-degradation-when-redis-is-down.md) | understand what doctor search returns when Redis is down (`meta.degraded`) | explanation |
 | [adr/0027-help-articles-shape-and-access.md](./adr/0027-help-articles-shape-and-access.md) | understand why help articles are Markdown, edited in place, listed as summaries and readable by onboarding doctors | explanation |
 | [adr/0028-help-corpus-read-path-for-phase-2.md](./adr/0028-help-corpus-read-path-for-phase-2.md) | understand how the Phase-2 AI service will read the help corpus (`GET /internal/help-articles`, `help:read`) | explanation |
+| [adr/0036-ai-and-audit-retention.md](./adr/0036-ai-and-audit-retention.md) | understand this decision: Retention for AI draft text, usage counters and audit partitions | explanation |
+| [adr/0035-llm-safety-privacy-and-limits.md](./adr/0035-llm-safety-privacy-and-limits.md) | understand this decision: LLM safety: data minimisation, injection defences, red flags, limits and daily budget | explanation |
+| [adr/0034-ai-drafts-table-and-worker-generation.md](./adr/0034-ai-drafts-table-and-worker-generation.md) | understand this decision: AI drafts: one table for job and result, generated by `care-worker`, confirm or reject only | explanation |
+| [adr/0033-llm-port-openai-responses-api.md](./adr/0033-llm-port-openai-responses-api.md) | understand this decision: LLM port with an OpenAI Responses API adapter (new dependency `openai`) | explanation |
+| [adr/0032-ai-features-inside-care-service.md](./adr/0032-ai-features-inside-care-service.md) | understand this decision: Complaint parsing and the pre-consultation summary are built inside care-service | explanation |
 | [adr/0031-livekit-video-adapter.md](./adr/0031-livekit-video-adapter.md) | understand why video runs on self-hosted LiveKit behind the room-provider port, what the join token grants, and the new `videoServerUrl` field | explanation |
 | [adr/0030-resend-email-adapter.md](./adr/0030-resend-email-adapter.md) | understand how notification email is sent through Resend behind the email port, what is refused in production and how results map to outbox retries | explanation |
 | [adr/0029-bucket-iac-with-aws-cdk.md](./adr/0029-bucket-iac-with-aws-cdk.md) | understand why the bucket and its task-role policies are AWS CDK in `infra/`, and how the IAM differs from the hub TODO wording | explanation |
@@ -149,6 +155,13 @@ spec, tasks, manual-qa; `reviews/` exists only while a review has open findings)
 | [audit/tasks.md](./audit/tasks.md) | see the audit build tasks by build-order step (contract edits C1-C3, read-index migration, read module, tests, manual QA, docs); all done as of 2026-10-09 | how-to |
 | [access/spec.md](./access/spec.md) | build or use the access base: JWKS cache and `userGuard()`, the `Policy` shape and `authorize` step order, the boot route assertion, `AuditRecorder.record(trx, entry)`, the `audit_logs` migrations, DB roles (`care` / `vcare_app` / `care_app`, `ensure-app-login`), the worker `audit-partitions` loop, `checks.identityJwks`, env additions, the fixes for #5 #6 #10 #11, the test plan, the decided contract edits C1/C2, the `audit` module hand-off (read indexes deferred), and §15 As-built notes (stricter boot assertion, column-level `INSERT`, `ensure-app-login` refusals, Redis socket timeout, final test counts) | reference |
 
+### ai-assist
+| Doc | Read it when you need to… | Lens |
+|---|---|---|
+| [ai-assist/brainstorm.md](./ai-assist/brainstorm.md) | see the scope of this iteration and what the spec must settle | explanation |
+| [ai-assist/spec.md](./ai-assist/spec.md) | build or change `ai-assist` (v0.4.0, implemented; sections marked U1 to U3, section 12 as-built notes): the five routes, DDL and the audit-partition detach function, LLM port and OpenAI adapter, prompts, schemas, red-flag list, worker, retention, tests, owner decisions and contract changes | reference |
+| [ai-assist/tasks.md](./ai-assist/tasks.md) | see the units, their order, task status and what is still open | reference |
+| [ai-assist/manual-qa.md](./ai-assist/manual-qa.md) | see the CURL QA of triage, the booking emergency message, drafts, worker and retention with the fake provider, and re-run it with `scripts/curl-test-ai-assist.sh` | how-to |
 ## Contract (source of truth — prose above derives from it)
 | Contract | Defines |
 |---|---|

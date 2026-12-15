@@ -32,9 +32,10 @@ describe("consultations contract", () => {
 
     it("should declare the audit actions per operation", () => {
         const actions = (path: string, method: Method): string[] => inlineLists(contractOperationBlock(path, method), "x-audit-actions")[0] ?? [];
-        expect(actions("/api/consultations", "post")).toEqual(["consultation.booked"]);
+        // `ai_draft.requested` is declared ahead of its code (ai-assist unit U2).
+        expect(actions("/api/consultations", "post")).toEqual(["consultation.booked", "consultation.urgent_followup_flagged", "ai_draft.requested"]);
         expect(actions("/api/consultations/{id}", "get")).toEqual(["consultation.read"]);
-        expect(actions("/api/consultations/{id}/reschedule", "patch")).toEqual(["consultation.rescheduled"]);
+        expect(actions("/api/consultations/{id}/reschedule", "patch")).toEqual(["consultation.rescheduled", "consultation.urgent_followup_flagged"]);
         expect(actions("/api/consultations/{id}/cancel", "patch")).toEqual(["consultation.cancelled"]);
         expect(actions("/api/patients/{patientUserId}", "get")).toEqual(["patient_profile.read"]);
     });

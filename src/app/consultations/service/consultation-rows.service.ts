@@ -6,12 +6,12 @@ import { currentRequestId } from "../../../lib/logger/request-context";
 import type { Consultation } from "../entity/consultation.entity";
 import type { ConsultationChangeKind, ConsultationStatus } from "../enums";
 import {
-    applyTransition, findById, findByIdForUpdate, findParties, isAssignedDoctor, isParticipant, listCalendar, listWaitingRoom, setRoomIfAbsent,
+    applyTransition, findById, findByIdForUpdate, findParties, flagUrgentReview, isAssignedDoctor, isParticipant, listCalendar, listWaitingRoom, setRoomIfAbsent,
 } from "../repository/consultations.repo";
 import type { CalendarParams, ConsultationChangeListener, ConsultationParties, TransitionChanges, WaitingRoomParams } from "../types";
 
 /**
- * Row access for other modules (`sessions`): thin, no rules. It is how a module reaches `consultations` without importing a foreign
+ * Row access for other modules (`sessions`, `ai-assist`): thin, no rules. It is how a module reaches `consultations` without importing a foreign
  * repository, and the one home of the guarded after-commit listener call.
  */
 @injectable()
@@ -39,6 +39,11 @@ export class ConsultationRowsService {
     /** The guarded lifecycle update; zero rows (the status left `from` meanwhile) -> `undefined`. */
     transition(row: Consultation, from: readonly ConsultationStatus[], to: ConsultationStatus, changes: TransitionChanges, trx: Knex.Transaction): Promise<Consultation | undefined> {
         return applyTransition(row, from, to, changes, trx);
+    }
+
+    /** Sets the `urgent_review` follow-up flag on an open consultation; `false` when it was already set or the consultation is closed. */
+    flagForRedFlag(id: number, trx: Knex.Transaction): Promise<boolean> {
+        return flagUrgentReview(id, trx);
     }
 
     setRoomIfAbsent(id: number, roomId: string, conn: Knex.Transaction | Knex = this.db): Promise<boolean> {

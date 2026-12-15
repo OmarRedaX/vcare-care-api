@@ -164,8 +164,8 @@ describe("database roles (integration: owner care vs app login care_app, ADR 001
         }
     });
 
-    it("should grant vcare_app SELECT, INSERT and UPDATE but no DELETE or TRUNCATE on the three schedules tables and USAGE on their sequences", async () => {
-        const tables = ["working_hours", "schedule_exceptions", "consultation_types"];
+    it("should grant vcare_app SELECT, INSERT and UPDATE but no DELETE or TRUNCATE on the three schedules tables and ai_drafts, and USAGE on their sequences", async () => {
+        const tables = ["working_hours", "schedule_exceptions", "consultation_types", "ai_drafts"];
         for (const table of tables) {
             const result = await ownerDb.raw<{ rows: Array<Record<string, boolean>> }>(
                 `SELECT has_table_privilege('vcare_app', ?::regclass, 'SELECT') AS sel,

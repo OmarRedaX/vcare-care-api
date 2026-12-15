@@ -10,9 +10,10 @@ not need another repo's CLAUDE.md to follow it.
 - **Citing this file:** always cite sections **by name** (e.g. "CLAUDE.md → Domain rules"), never by number.
 - **Architect trigger:** when the user says **"let's system design"** (or runs `/system-design <topic>`), run the `/system-design` command inline — see "Architect mode — /system-design".
 
-> Status: **all planned modules built** (as of 2026-11-02). Built modules: `specialties`, `doctors`, `verification`, `admin-doctors`,
+> Status: **all planned modules built** (as of 2026-12-14). Built modules: `specialties`, `doctors`, `verification`, `admin-doctors`,
 > `identity-sync`, `upload-intents`, `schedules`, `consultations`, `sessions`, `patients`, `records`, `record-attachments`,
 > `notifications`, `audit`, `health`, `help-articles`. `availability` is built for slots, search, the public profile and the name filter (slices 1 to 3: the Redis rank index, the `availability-refresh` and `availability-sweep` worker loops, the derived `name-index`). `help-articles` is built (admin-managed; `GET /internal/help-articles` for the Phase-2 assistant is designed in ADR 0028, not built). No module is left unbuilt.
+> `ai-assist` is built (2026-12-12, review fixes 2026-12-13: LLM complaint triage and parse, pre-consultation summary; `docs/architecture/ai-assist.md`, ADRs 0032–0036). Tested with the fake provider only, never run against real OpenAI; `AI_PROVIDER` defaults to `off`; synthetic data only.
 > Modules are created through the workflow (`/system-design` → `/brainstorm` → … → `/update-docs`). Do not scaffold `src/`
 > outside that workflow. `docs/architecture/overview.md` carries the live module map.
 
@@ -36,6 +37,7 @@ between them, and the clinical record those consultations produce.
 | Patient profiles (demographics, allergies, chronic conditions, timezone) | |
 | Medical records, amendments, attachments | |
 | Help articles (the Phase-2 RAG corpus) | |
+| AI drafts and AI usage counters (the two LLM features, ADR 0032) | RAG, ICD-10 retrieval, booking agent (later; may be a separate service) |
 | The audit log for everything above | |
 
 Care **never stores a password, never issues a token, and holds only `user_id` references** to Identity
@@ -44,7 +46,7 @@ hot read path; medical records carry the strictest privacy rules on the platform
 
 Bounded contexts (module slugs are fixed by `/brainstorm`, not pre-created): `specialties`, `doctors`, `verification`,
 `admin-doctors`, `identity-sync`, `upload-intents`, `schedules`, `availability`, `consultations`, `sessions`, `patients`,
-`records`, `record-attachments`, `help-articles`, `notifications`, `audit`, `identity-client` (lib).
+`records`, `record-attachments`, `help-articles`, `notifications`, `audit`, `ai-assist`, `identity-client` (lib).
 
 ---
 
@@ -62,6 +64,7 @@ Bounded contexts (module slugs are fixed by `/brainstorm`, not pre-created): `sp
 | JWT verification | `jose` — verify EdDSA tokens against Identity's JWKS (never sign user tokens) |
 | Timezones | `luxon` (IANA zones) |
 | Internal HTTP client | `undici` (timeouts, keep-alive pool) |
+| LLM | `openai` (Responses API), imported only in `lib/llm` (ADR 0033); off by default |
 | Object storage | AWS SDK v3 modular (`@aws-sdk/client-s3`, `@aws-sdk/s3-presigned-post`, `@aws-sdk/s3-request-presigner`) — imported only in `lib/storage` (ADR 0015) |
 | Security headers | `helmet` |
 | Logging | custom structured JSON `Logger` with clinical/PII redaction |
@@ -102,6 +105,7 @@ src/
     audit/           # audit.ts — writes audit_logs rows inside the caller's transaction
     storage/         # object-storage port + S3 adapter: presigned POST/GET, head, byte-range read, promote, delete (ADRs 0013–0015)
     video/           # room-provider port + adapter
+    llm/             # LLM port + openai and fake adapters (ADR 0033)
     request-id/      # X-Request-Id middleware
     config/          # env.ts (zod)
     di/              # container.ts, tokens.ts
@@ -179,6 +183,7 @@ Every module under `src/app/<module>/` has the same skeleton.
 - **Two database roles.** Migrations run as the **owner** (`MIGRATION_DATABASE_URL`); `care-api` and `care-worker` log in as **`care_app`**, a member of the `NOLOGIN` group role **`vcare_app`** (`DATABASE_URL`) and never hold the owner secret. Every table migration grants to `vcare_app` **explicitly** (no `ALTER DEFAULT PRIVILEGES`); append-only tables get `INSERT, SELECT` only. `care-migrate` creates or updates the `care_app` login (`ensure-app-login`) after `latest`.
 - **`TIMESTAMPTZ` everywhere**, UTC on every pool connection. `TIMESTAMP` without time zone is forbidden.
 - **Soft delete only** (`deleted_at`) for profiles, records, attachments, help articles, consultation types, exceptions. Hard delete is never exposed; `DELETE` HTTP verbs set `deleted_at`. Clinical tables have **no `ON DELETE CASCADE`**.
+- **Retention exceptions (ADR 0036, nothing else):** the `ai-retention` loop sets `ai_drafts.content` to `NULL` (row kept, audited) and deletes `ai_usage_daily` counters older than 2 years; `audit_logs` partitions older than 72 months are detached, never deleted.
 - **Overlapping consultations are impossible at the DB level:**
   ```sql
   CREATE EXTENSION IF NOT EXISTS btree_gist;
@@ -249,6 +254,7 @@ Success: `{ "success": true, "data": <payload>, "meta": { … } }`. Unknown erro
 | `ScheduleConflictsUnconfirmed` | 409 | blocking time that holds bookings without `confirmConflicts=true` |
 | `IdentityUnavailable` | 503 | a **must-succeed** Identity call is still failing (suspension reported as pending) |
 | `VideoUnavailable` | 503 | the video provider failed or exceeded its 2 s budget while issuing a join/start room token |
+| `AiUnavailable` | 503 | AI is off, the daily budget is spent, or the provider failed, on complaint triage or a summary request (ADR 0035) |
 | `IdempotencyConflict` | 422 | same key, different body |
 | `NotFound` | 404 | absent, or not visible to the caller |
 | `Conflict` | 409 | generic uniqueness conflict, or an `Idempotency-Key` whose first request is still in flight (with `Retry-After: 1`) |
@@ -290,6 +296,8 @@ Success: `{ "success": true, "data": <payload>, "meta": { … } }`. Unknown erro
 | Suspend doctors | — | — | ✅ |
 | Manage specialties & help articles | — | — | ✅ |
 | Read audit logs (`GET /audit-logs`) | — | — | ✅ (metadata only, no clinical content) |
+| Complaint triage (`POST /complaint-triages`) | ✅ | — | — |
+| Request, read, confirm or reject AI drafts | ❌ never | ✅ assigned doctor | ❌ never |
 
 **Ownership rules (PRD §8, Access):**
 - Patients access only **their own** consultations, records, and profile.
@@ -310,14 +318,15 @@ Success: `{ "success": true, "data": <payload>, "meta": { … } }`. Unknown erro
 - **Headers:** `helmet`; CORS allowlist from env in local development only — production is a single origin with CORS disabled (hub ADR 0005); `Cache-Control: no-store` on every clinical and consultation response.
 - **Env:** every variable declared in `lib/config/env.ts` (zod), no defaults on secrets (`SERVICE_CLIENT_SECRET`, `VIDEO_PROVIDER_KEY`, storage credentials).
 - **Video:** join returns a short-lived provider join token for that participant only, issued only inside the session window.
-- **Phase-2 AI boundary:** any AI-produced clinical artifact (complaint parse, summary, ICD-10 suggestion) is stored as a **draft** that the doctor must confirm; AI never diagnoses, prescribes, or decides treatment; red-flag symptoms escalate to a human immediately. AI service calls use the same service-token flow with their own scopes.
+- **AI boundary:** any stored AI-produced clinical artifact (complaint parse, summary, ICD-10 suggestion) is a **draft** that the doctor must confirm; AI never diagnoses, prescribes, or decides treatment; red-flag symptoms escalate to a human immediately. A later separate AI service uses the same service-token flow with its own scopes.
+- **LLM calls (ADRs 0033, 0035):** only through `lib/llm`; user- and doctor-written text is passed as JSON data, never inside instructions; no tools; `store: false`; output re-validated by Care; **no model-written text is shown to patients**; a keyword red flag can raise urgency and the model cannot lower it; output caps, rate limits and the daily budget are mandatory; no send without its audit row. Synthetic data only until the pre-GA blockers in ADR 0035 are cleared.
 
 ---
 
 ## Privacy and logging
 
 - Structured JSON: `level, message, timestamp (ISO UTC), requestId, service="care-service", userId?, role?, route, status, durationMs`.
-- **Never log clinical data or PII:** complaint text, examination notes, diagnosis text/code, treatment plans, allergies, chronic conditions, blood type, date of birth, document or attachment contents/keys/URLs, names, emails, phones, `Authorization` headers, presigned URLs and POST fields, request bodies of clinical or consultation routes. The logger redacts these keys by name as defence in depth — do not rely on it.
+- **Never log clinical data or PII:** LLM prompts, inputs and outputs, complaint text, examination notes, diagnosis text/code, treatment plans, allergies, chronic conditions, blood type, date of birth, document or attachment contents/keys/URLs, names, emails, phones, `Authorization` headers, presigned URLs and POST fields, request bodies of clinical or consultation routes. The logger redacts these keys by name as defence in depth — do not rely on it.
 - **Every access to clinical records is audited:** reading a record, a patient's record list/timeline, a patient profile's clinical fields, issuing a download URL, creating/updating/amending a record, adding/removing an attachment. The audit row is written **in the same transaction** as the write, or before returning the read.
 - **Also audited (PRD 7.12):** every consultation status change, verification decision, suspension, schedule block that affects bookings, admin action on behalf of a user.
 - Audit `metadata` holds ids, statuses, and reasons — never clinical text.
@@ -496,7 +505,7 @@ Implement one module end-to-end before starting the next (parallel modules only 
 
 - Everything in PRD §13: payments, payouts, refunds · insurance · prescriptions/e-pharmacy · labs · the video infrastructure itself · chat between consultations · ratings/reviews · SMS/WhatsApp · group practices/clinics · mobile apps · waiting lists
 - Message bus / events in MVP — HTTP only; `consultation.booked`, `consultation.cancelled`, `doctor.suspended`, … are future (no AsyncAPI contract yet); RabbitMQ is the candidate transport when an ADR adopts it
-- Phase-2 AI capabilities (separate service; Care only guarantees the draft-confirm boundary and exposes internal APIs via service tokens)
+- Phase-2 RAG help assistant, ICD-10 retrieval and the booking agent (later; Care keeps the draft-confirm boundary and exposes internal APIs via service tokens). Complaint parsing and the pre-consultation summary are **in scope** here (ADR 0032).
 - Account, credential, or token management (Identity)
 
 ---

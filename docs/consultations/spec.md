@@ -4,11 +4,11 @@ owner: care-team
 service: care-service
 module: consultations
 status: implemented
-version: 0.3.0
+version: 0.4.0
 diataxis: reference
-last_verified: 2026-10-18
+last_verified: 2026-12-14
 tags: [spec, consultations, booking, reschedule, cancel, exclusion-constraint, idempotency, outbox, ports, clinical-privacy]
-related: [consultations-brainstorm, records-spec, patients-spec, schedules-spec, admin-doctors-spec, doctors-spec, access-spec, data-model, scheduling-slots, consultation-lifecycle, rbac, integration, adr-0003-db-exclusion-constraint, adr-0011-notification-outbox-and-reminders, adr-0017-generic-helpers-and-transaction-scoping, adr-0018-db-role-split-explicit-grants-partition-function]
+related: [consultations-brainstorm, records-spec, patients-spec, schedules-spec, admin-doctors-spec, doctors-spec, access-spec, data-model, scheduling-slots, consultation-lifecycle, rbac, integration, adr-0003-db-exclusion-constraint, adr-0011-notification-outbox-and-reminders, adr-0017-generic-helpers-and-transaction-scoping, adr-0018-db-role-split-explicit-grants-partition-function, ai-assist-spec]
 contracts: [contracts/openapi.yaml]
 ---
 
@@ -121,7 +121,7 @@ CREATE TABLE consultations (
     CONSTRAINT chk_consultations_price CHECK (price >= 0),
     CONSTRAINT chk_consultations_cancelled_by CHECK (cancelled_by IS NULL OR cancelled_by IN ('patient','doctor','admin')),
     CONSTRAINT chk_consultations_cancel_shape CHECK ((status = 'cancelled') = (cancelled_at IS NOT NULL AND cancelled_by IS NOT NULL)),
-    CONSTRAINT chk_consultations_followup_reason CHECK (followup_reason IS NULL OR followup_reason IN ('doctor_suspended','schedule_blocked')),
+    CONSTRAINT chk_consultations_followup_reason CHECK (followup_reason IS NULL OR followup_reason IN ('doctor_suspended','schedule_blocked')), -- + 'urgent_review' since 2026-12-12, section 15
     CONSTRAINT uq_consultations_idempotency UNIQUE (patient_user_id, idempotency_key)
 );
 ALTER TABLE consultations ADD CONSTRAINT excl_consultations_doctor_no_overlap
@@ -250,7 +250,7 @@ Edited: `bootstrap.ts`, `lib/di/tokens.ts` (`ConsultationsService`, `Consultatio
 - `findById(id, conn)` / `findByIdForUpdate(id, trx)` — joined row `{ …columns, type_name }`.
 - `findByIdempotencyKey(patientUserId, key, conn)` — `uq_consultations_idempotency`.
 - `insertConsultation(row, trx)` — `INSERT … RETURNING`.
-- `rescheduleRow(id, startsAt, endsAt, trx)` — `UPDATE consultations SET starts_at=$2, ends_at=$3, reminder_24h_sent_at=NULL, reminder_1h_sent_at=NULL, needs_admin_followup=FALSE, followup_reason=NULL, updated_at=NOW() WHERE id=$1 AND status='booked' AND deleted_at IS NULL RETURNING …` (zero rows → `InvalidTransition`).
+- `rescheduleRow(id, startsAt, endsAt, trx)` — `UPDATE consultations SET starts_at=$2, ends_at=$3, reminder_24h_sent_at=NULL, reminder_1h_sent_at=NULL, needs_admin_followup=FALSE, followup_reason=NULL, updated_at=NOW() WHERE id=$1 AND status='booked' AND deleted_at IS NULL RETURNING …` (zero rows → `InvalidTransition`). Since 2026-12-12 `urgent_review` is kept or restored instead of cleared (section 15).
 - `applyTransition(id, fromStatuses, changes, trx)` — generic `UPDATE … SET status=$to, …changes, updated_at=NOW() WHERE id=$1 AND status = ANY($from) AND deleted_at IS NULL RETURNING …` (Domain rule 9; `sessions` reuses it). Cancel passes `from = ['booked','waiting']` and `cancelled_at, cancelled_by, cancelled_by_user_id, cancel_reason`.
 - `listPage(scopeFilter, conn)` — one query, keyset, `limit + 1`, `starts_at_cursor` via `timestampCursorSelect`; exported query builder for EXPLAIN tests.
 - `hasRelationship(doctorUserId, patientUserId, conn)` — `SELECT 1 … LIMIT 1` over the relationship index.
@@ -283,7 +283,7 @@ Edited: `bootstrap.ts`, `lib/di/tokens.ts` (`ConsultationsService`, `Consultatio
 3. patient and `row.startsAt − now < CANCELLATION_POLICY_MINUTES` (including a start already past) → `409 PolicyWindowViolation`. Exactly 120:00 before start is allowed; 119:59.999 is not. Admin: no window.
 4. new start equals current → return the row unchanged (`200`, no write, no audit, no outbox).
 5. `!doctor.isBookable` → `409 DoctorNotBookable`; past/horizon as booking; grid check uses the **stored interval length** (duration snapshot; later type edits never change an existing row) → `422 OutsideWorkingHours`.
-6. `rescheduleRow` (zero rows → `InvalidTransition`; `23P01` → `SlotUnavailable` via the same outer mapping). Clears the follow-up flag and the two reminder columns.
+6. `rescheduleRow` (zero rows → `InvalidTransition`; `23P01` → `SlotUnavailable` via the same outer mapping). Clears the follow-up flag and the two reminder columns (since 2026-12-12 `urgent_review` is kept or restored, section 15).
 7. `enqueue` `rescheduled` to both parties; audit `consultation.rescheduled`. After commit: listener.
 
 `cancel(actor, id, input)`:
@@ -347,7 +347,7 @@ A retried cancel with a **new** key (or after Redis loss) is `409 InvalidTransit
 | C-R6 | Only a doctor who is approved, synced, not suspended, accepting and has an active type accepts bookings or reschedules; a suspended doctor is blocked immediately | `isBookable` under `FOR SHARE` on the profile (serializes with the suspension transaction) |
 | C-R7 | Booking needs a verified email | `authorize` `accountState.emailVerified` |
 | C-R8 | Same `Idempotency-Key` + same body replays the original; different body `422`; first request in flight `409 Conflict` + `Retry-After: 1`. After a Redis loss the DB row replays | Redis middleware; `uq_consultations_idempotency` + `request_hash` |
-| C-R9 | Reschedule: only `booked`; patient not within `CANCELLATION_POLICY_MINUTES` of the **current** start (120:00 allowed, less not); admin any time with a `reason`; same row updated, old interval released atomically; reminder columns reset; follow-up flag cleared; same start is a `200` no-op | service + `UPDATE … WHERE status='booked'` + exclusion constraint |
+| C-R9 | Reschedule: only `booked`; patient not within `CANCELLATION_POLICY_MINUTES` of the **current** start (120:00 allowed, less not); admin any time with a `reason`; same row updated, old interval released atomically; reminder columns reset; follow-up flag cleared (`urgent_review` kept or restored, section 15); same start is a `200` no-op | service + `UPDATE … WHERE status='booked'` + exclusion constraint |
 | C-R10 | Reschedule keeps the stored interval length | service |
 | C-R11 | Cancel: `booked`/`waiting` → `cancelled`; patient outside the window (reason optional); assigned doctor and admin need a `reason`; admin any time; terminal rows never change | service + `WHERE status = ANY($from)` + `chk_consultations_cancel_shape` |
 | C-R12 | A locally suspended doctor cannot cancel | `doctor_not_suspended` check |
@@ -414,7 +414,7 @@ Integration (`tests/integration/consultations.test.ts`, `patients.test.ts` addit
 - Two concurrent bookings of one slot → exactly one `201`, one `409 SlotUnavailable`; same key twice → same consultation (Redis replay), key replay after `FLUSHALL` → DB replay; same key + different body → `422`; in-flight → `409` + `Retry-After`; missing key → `400` on all three writes.
 - DST booking: doctor `Europe/Berlin` across 2026-10-25 and `America/New_York` across 2026-11-01 (fixed clock): local start on the grid before/after the change books; an off-grid minute → `OutsideWorkingHours`; `startsAtLocal` offsets differ across the change.
 - Eligibility: unapproved, unsynced, suspended, not accepting, no active type → `409 DoctorNotBookable`; `ev=false` → `403 EmailNotVerified`; suspension racing a booking (booking waits on `FOR SHARE`, then the suspension flags the new row).
-- Reschedule: patient outside/inside window, admin without/with reason, non-`booked` → `InvalidTransition`, `23P01` → `SlotUnavailable`, reminder columns reset, flag cleared, same start no-op; cancel: patient/doctor/admin matrix with reason rules, terminal → `InvalidTransition`, slot bookable again after cancel, suspended doctor `403`.
+- Reschedule: patient outside/inside window, admin without/with reason, non-`booked` → `InvalidTransition`, `23P01` → `SlotUnavailable`, reminder columns reset, flag cleared (`urgent_review` kept or restored, section 15), same start no-op; cancel: patient/doctor/admin matrix with reason rules, terminal → `InvalidTransition`, slot bookable again after cancel, suspended doctor `403`.
 - RBAC per route (wrong role, non-owner `404`, doctor not assigned `404`, owner allowed, **admin denied on `/patients/{id}`**, admin DTO without `complaintText`, patient `403` on admin-only filters).
 - Case 2: one `getUsersBatch` per list page (fake counts requests), Identity down → rows with `profileHydrated:false` and `200`; write responses carry unhydrated participants; page 2 on the default sort; `scope`, `status`, `from/to`, follow-up queue ordering; `timezone` default per role.
 - Audit: booked/rescheduled/cancelled/read/`patient_profile.read` rows with clinical-free metadata; outbox rows in the same transaction (rollback leaves none) with allowlisted payload keys.
@@ -480,3 +480,11 @@ The `records` module lifted the two stubs left here; this section amends the des
 - **C6 lifted - `followUpOfRecordId` is accepted.** `ConsultationsService.bookOnce` calls `RecordLinksService.isFollowUpTarget(recordId, patientUserId = actor.userId, doctorUserId = doctor.userId, trx)` after the doctor-profile `FOR SHARE` lock, the bookable check and the type lookup and **before** the past/horizon/grid checks; a missing, foreign, other-doctor or soft-deleted record is `404 NotFound` (no probing). Ownership only: no timing or `followUpInDays` check. `insertConsultation` writes `follow_up_of_record_id`; `fk_consultations_follow_up_of_record_id` (records migration `20261017120200`) protects it. The former step 0 and the `FollowUpNotSupported` error are removed. The idempotent replay returns the stored consultation before the check. The request DTO also caps the id at `Number.MAX_SAFE_INTEGER`; the contract has `minimum: 1`.
 - **C9 lifted - `hasRecord` is truthful.** `buildConsultationView(..., recordedIds = NO_RECORDS)` sets `hasRecord` from a set; `ConsultationQueriesService.list` / `get` (and `SessionQueriesService.calendar`) ask `RecordLinksService.recordedConsultationIds` once, over the `completed` rows only. `ConsultationQueriesService.renderOwn` (book, reschedule, cancel responses) does the same lookup for its one row only when it is `completed`, so a booking replayed through the database idempotency path reports the truth; every other write response is `false` by construction. `ConsultationQueriesService` and `ConsultationsService` gained a `RecordLinksService` constructor argument (registered before them in `bootstrap.ts`).
 - New cross-module service API for `records`: `ConsultationRowsService.findParties(id, conn)` (id, both user ids, status; reads no complaint text) and, unchanged, the `PatientRelationshipChecker` port.
+
+## 15. As-built change by `ai-assist` (2026-12-12, version 0.4.0)
+This section amends the design text above (sections 2.1, 3.5, 3.6, 4 C-R9, 9). Authoritative detail: [ai-assist spec](../ai-assist/spec.md) section 3.8.
+- **Third follow-up reason `urgent_review`** (migration `20261212120100_add_followup_reason_urgent_review`), visible to every viewer.
+- **Booking** runs the red-flag keyword match whatever `AI_PROVIDER` is. A hit inserts the row flagged `urgent_review` and writes `consultation.urgent_followup_flagged` after `consultation.booked`. When AI is on the same transaction queues a `complaint_parse` draft (at most 5 per patient per rolling 24 h). No provider call; a hit never blocks or changes the booking.
+- **The booking `201`** carries `emergencyMessage` (a fixed string or `null`); no other consultation response has the field. A replay through the database idempotency key recomputes it and writes nothing.
+- **Reschedule** keeps an `urgent_review` flag and reason, and restores them for a red-flagged consultation (keyword match or a flagged parse draft) after `doctor_suspended` or `schedule_blocked` replaced the reason. A restore is audited `consultation.urgent_followup_flagged` (`source: reschedule`, `previousReason`).
+- **Worker.** `ConsultationRowsService.flagForRedFlag` flags an open consultation when a parse says `emergency`.

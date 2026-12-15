@@ -47,6 +47,16 @@ export interface AuditPartitionLoopDeps {
     monthsAhead: number;
 }
 
+export interface AuditRetentionLoopDeps {
+    db: Knex;
+    logger: Logger;
+    /** 72 or more; the database function refuses anything lower. */
+    retentionMonths: number;
+}
+
+/** One detach transaction: another worker holds the lock, or the detached partition's name (`null`: nothing is due). */
+export type DetachStep = { locked: true } | { locked: false; partition: string | null };
+
 /** A row of `audit_logs_ensure_partitions(int)`. */
 /** One `ensure()` attempt: created/verified, skipped because another worker holds the lock, or failed (logged). */
 export type PartitionEnsureResult = "ensured" | "locked" | "failed";

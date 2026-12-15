@@ -4,7 +4,7 @@ owner: care-team
 service: care-service
 status: draft
 diataxis: explanation
-last_verified: 2026-10-29
+last_verified: 2026-12-14
 tags: [future, roadmap, events, ai, out-of-scope]
 related: [integration, clinical-records, resilience, system-design]
 ---
@@ -38,14 +38,17 @@ search ranking cache ([ADR 0010](../adr/0010-next-available-lazy-cache-worker-re
 doctor-initiated follow-up booking. File storage was decided in [ADR 0013](../adr/0013-verified-direct-upload-lifecycle.md)–[0015](../adr/0015-aws-sdk-storage-adapter.md).
 
 ## 3. Phase-2 AI & Retrieval service
+**Update 2026-12-12:** complaint parsing and the pre-consultation summary are built **inside care-service**
+([ai-assist.md](./ai-assist.md), [ADR 0032](../adr/0032-ai-features-inside-care-service.md); tested with the fake provider
+only, off by default, synthetic data only). The separate
+service below now covers only ICD-10 retrieval, the help assistant and the booking agent.
+
 A **separate service** with its own dependencies (vector store, model providers) and cost profile. It
 authenticates through Identity's client-credentials flow with its own scopes and calls Care's internal APIs; it
 never reads Care's database.
 
 | Capability | How it touches Care |
 |---|---|
-| Complaint parsing (LLM) | reads `complaintText` at booking time through a scoped internal endpoint; writes a **draft** structured complaint and suggested specialty for the doctor to confirm |
-| Pre-consultation summary (LLM) | reads the patient timeline through a scoped internal endpoint; produces a draft brief shown to the assigned doctor only |
 | Diagnosis → ICD-10 (embeddings retrieval) | suggests real codes from retrieval for the doctor's diagnosis text; the doctor picks and confirms; only confirmed codes land in `medical_records.diagnosis_code` |
 | Help assistant (RAG over `help_articles`) | indexes published articles (by audience and category), answers with citations, escalates to an admin when nothing relevant is found; reads the corpus through the future `GET /internal/help-articles` (scope `help:read`, [ADR 0028](../adr/0028-help-corpus-read-path-for-phase-2.md)) |
 | Booking agent (tool calling) | tools `searchDoctors`, `getAvailableSlots`, `bookConsultation`, `rescheduleConsultation`, `requestInfo`, `escalateUrgent` map to Care's existing rules — bookings still pass Domain rules 1–8, `Idempotency-Key`, and the exclusion constraint; acting for a patient requires that patient's explicit confirmation |

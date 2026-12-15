@@ -4,9 +4,9 @@ owner: care-team
 service: care-service
 status: draft
 diataxis: reference
-last_verified: 2026-11-13
+last_verified: 2026-12-14
 tags: [api, reference, routes, rbac]
-related: [rbac, help-articles-spec, help-articles, record-attachments-spec, consultations-spec, sessions-spec, patients-spec, specialties-spec, doctors-spec, schedules-spec, integration, consultation-lifecycle, clinical-records, scheduling-slots, file-handling, records-spec, availability, availability-spec]
+related: [rbac, help-articles-spec, help-articles, record-attachments-spec, consultations-spec, sessions-spec, patients-spec, specialties-spec, doctors-spec, schedules-spec, integration, consultation-lifecycle, clinical-records, scheduling-slots, file-handling, records-spec, availability, availability-spec, ai-assist, ai-assist-spec]
 ---
 
 # API — care-service (human view)
@@ -130,17 +130,32 @@ Live (2026-10-12, `consultations` module, [spec](../consultations/spec.md)): `PO
 
 | Method | Path | Roles | Ownership | Idem | Audit / Case | Errors |
 |---|---|---|---|---|---|---|
-| POST | `/api/consultations` | patient (active, `emailVerified`) | self (`patient_user_id := auth.userId`) | **req** | `consultation.booked` | 400, 403 `EmailNotVerified`/`Forbidden`, 404, 409 `DoctorNotBookable`/`SlotUnavailable`, 422 `OutsideWorkingHours`/`BookingInPast`/`BeyondBookingHorizon`/`IdempotencyConflict`, 429 (10/min) |
+| POST | `/api/consultations` | patient (active, `emailVerified`) | self (`patient_user_id := auth.userId`) | **req** | `consultation.booked` (+ `consultation.urgent_followup_flagged` on a red-flag hit, `ai_draft.requested` when a parse is queued) | 400, 403 `EmailNotVerified`/`Forbidden`, 404, 409 `DoctorNotBookable`/`SlotUnavailable`, 422 `OutsideWorkingHours`/`BookingInPast`/`BeyondBookingHorizon`/`IdempotencyConflict`, 429 (10/min) |
 | GET | `/api/consultations` | patient, doctor, admin | own; admin all (no `complaintText`) | — | Case 2 degrade | filters `scope` (`upcoming`: `endsAt > now`, `past`: `endsAt <= now`, `all`; D-R8: an overdue `in_progress` row matches neither until `sessions`), `status`, `from`, `to`, `timezone`; admin-only `doctorUserId, patientUserId, needsAdminFollowup` (a non-admin gets `403`) |
 | GET | `/api/consultations/waiting-room` | doctor | self | — | Case 2 degrade | literal path, not an id; `booked`/`waiting` rows whose window is open now, `(startsAt, id)`, at most 100, not paginated; any query member `400`; `403` when suspended |
 | GET | `/api/consultations/calendar` | doctor | self | — | Case 2 | `from`, `to` required (`[from, to)`, `from < to`, at most 7 days inclusive, else `400`), optional `timezone` (echo of `from`/`to`); every status plus the doctor's exceptions (`exceptions[].date` doctor-local), at most 1000 rows; p95 < 200 ms |
 | GET | `/api/consultations/{id}` | patient, doctor, admin | participant-or-admin (else 404) | — | clinical-read (participants); Case 2 | admin view omits `complaintText` |
-| PATCH | `/api/consultations/{id}/reschedule` | patient, admin | patient-owner (outside window) or admin (reason) | **req** | admin-action | 409 `PolicyWindowViolation`/`InvalidTransition`/`DoctorNotBookable`/`SlotUnavailable`, 422 booking codes |
+| PATCH | `/api/consultations/{id}/reschedule` | patient, admin | patient-owner (outside window) or admin (reason) | **req** | admin-action (+ `consultation.urgent_followup_flagged` when it restores `urgent_review`) | 409 `PolicyWindowViolation`/`InvalidTransition`/`DoctorNotBookable`/`SlotUnavailable`, 422 booking codes |
 | PATCH | `/api/consultations/{id}/cancel` | patient, doctor, admin | participant (doctor reason) or admin (reason) | **req** | admin-action | 409 `PolicyWindowViolation`/`InvalidTransition`, 422 |
 | PATCH | `/api/consultations/{id}/join` | patient, doctor | participant | — | `consultation.waiting` (only on the patient `booked → waiting` transition; a doctor on `booked` or a re-join gets a token with no audit) | 200 `SessionJoin`, 409 `RoomNotOpen`/`InvalidTransition`, 503 `VideoUnavailable`, 429 (10/min) |
 | PATCH | `/api/consultations/{id}/start` | doctor | assigned-doctor | — | `consultation.started` (+ one `doctor_joined` outbox row) | 200 `SessionJoin`, 409 `RoomNotOpen`/`InvalidTransition` (a second `start` is `InvalidTransition`), 503 `VideoUnavailable`, 429 (10/min) |
 | PATCH | `/api/consultations/{id}/complete` | doctor | assigned-doctor | — | `consultation.completed` | 200, 409 `InvalidTransition` (only from `in_progress`; no window check), 429 |
 | PATCH | `/api/consultations/{id}/no-show` | doctor, admin | assigned-doctor or admin | — | admin-action (`consultation.no_show`; `noteLength` only, the optional `note` is not stored) | 200, 409 `NoShowTooEarly` (before `startsAt` + grace)/`InvalidTransition` (only from `booked`/`waiting`), 429 |
+
+Since 2026-12-12 (`ai-assist`): the booking `201` is `BookedConsultation`, the consultation plus `emergencyMessage` (a fixed server string on a red-flag keyword hit, else `null`; no other consultation response has it), and `followupReason` may also be `urgent_review`, which a reschedule keeps or restores.
+
+## ai-assist
+Live since 2026-12-12 ([spec](../ai-assist/spec.md), [shard](./ai-assist.md)); built and tested with the `fake` provider only, `AI_PROVIDER=off` by default. All `no-store`, no `Idempotency-Key`. A locally suspended doctor gets `404` (folded into the ownership resolver); admins get `403` on every route. `AiUnavailable` (503, no `Retry-After`) means AI is off, the daily budget is spent or the provider failed.
+
+| Method | Path | Roles | Ownership | Audit | Responses |
+|---|---|---|---|---|---|
+| POST | `/api/complaint-triages` | patient (active; email need not be verified) | self; stores no text | `ai_triage.requested` before a provider call (none for a keyword hit) | 200 `{ urgency, suggestedSpecialty, emergencyMessage, disclaimer }` (a keyword hit answers even with AI off), 400, 401, 403, 429, 503 `AiUnavailable` |
+| POST | `/api/consultations/{id}/ai-summaries` | doctor (active) | assigned-doctor, else 404 | `ai_draft.requested` | 202 `AiDraft` (a pending one is returned again), 400 (non-empty body), 403, 404, 409 `InvalidTransition` (not `booked`/`waiting`/`in_progress`) / `Conflict` (4th generation), 429, 503 |
+| GET | `/api/consultations/{id}/ai-drafts` | doctor (active) | assigned doctor **with** a relationship to the patient, else 404 | `ai_draft.read` per returned draft with content | 200 keyset newest first, `kind` / `status` filters, works with AI off; 400, 403, 404, 429 |
+| PATCH | `/api/ai-drafts/{id}/confirm` | doctor (active) | same as the list | `ai_draft.confirmed` | 200, 400 (non-empty body), 403, 404, 409 `InvalidTransition` (not `ready`, or text purged), 429 |
+| PATCH | `/api/ai-drafts/{id}/reject` | doctor (active) | same as the list | `ai_draft.rejected` | same as confirm |
+
+Rate limits: triage 5/min and 30/day per patient, 10/min per IP, `AI_TRIAGE_GLOBAL_PER_MINUTE` overall (a keyword hit counts only against 60/min per IP); summary requests 10/min and 100/day per doctor; draft reads 120/min; confirm and reject share 30/min.
 
 ## records (admins are never allowed)
 The first four rows are **live** (2026-10-18, `records` module, [spec](../records/spec.md)); the attachment rows are **live** since 2026-10-20 (`record-attachments` module, [spec](../record-attachments/spec.md)). Admins get `403 Forbidden` on every record route at the role step, before any lookup. All record responses are `no-store` (`/api/records` joined `NO_STORE_PREFIXES`, so parser-level errors carry it too). **No record route takes an `Idempotency-Key`** (a retried create is `409 Conflict`; no record text reaches Redis). Rate limits per user: create and `PATCH` share one bucket of 20/min, `GET /records/{id}` 120/min, the timeline 60/min. Every successful read is audited before the response and a failed audit insert fails the read (`500`). A locally suspended doctor gets `403 Forbidden` on create/`PATCH` and `404` on both reads. A non-numeric `{id}` is `404`. `MedicalRecord.attachments` lists the live attachment metadata (no URL, no key; `[]` when none) on `GET /records/{id}`, each timeline item and the `PATCH` `200`; the create `201` carries `[]` and the amendment `201` has no attachment list. Attachment routes: only the record's author writes (every other doctor `404`, `NotAssignedDoctor` is never returned), admins `403` at the role step, no `Idempotency-Key`, all `no-store`.
@@ -168,8 +183,6 @@ Live (2026-10-29, `help-articles` module, [spec](../help-articles/spec.md), [sha
 | DELETE | `/api/help-articles/{id}` | admin | none (soft delete) | — | admin-action (`help_article.deleted`) | 204; 401, 403, 404 (a repeat delete is `404`; the title becomes reusable), 429 (20/min) |
 
 Audit `metadata` holds `isPublishedBefore`/`isPublishedAfter` (and `changedFields` on update), never the title or the body. `publishedAt` is set on the first publish and kept when the article is unpublished. `GET /internal/help-articles` for the Phase-2 assistant is designed (ADR 0028) and **not built**.
-
-Not built yet. Design ([help-articles.md](./help-articles.md), ADR 0027): the list returns `HelpArticleSummary` items (no `body`), `GET /{id}` returns the full Markdown article; doctors with `pending`, `active` or `rejected` status may read, patients and admins need `active`. The contract change lands through `/construct-spec`.
 
 ## audit
 | Method | Path | Roles | Ownership | Notes |

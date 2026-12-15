@@ -4,9 +4,9 @@ owner: care-team
 service: care-service
 status: draft
 diataxis: reference
-last_verified: 2026-10-29
+last_verified: 2026-12-14
 tags: [rbac, authorization, ownership, privacy, security]
-related: [api, record-attachments-spec, consultations-spec, schedules-spec, clinical-records, integration, infrastructure, file-handling, records-spec, access-spec, specialties-spec, doctors-spec, adr-0018-db-role-split-explicit-grants-partition-function]
+related: [api, record-attachments-spec, consultations-spec, schedules-spec, clinical-records, integration, infrastructure, file-handling, records-spec, access-spec, specialties-spec, doctors-spec, adr-0018-db-role-split-explicit-grants-partition-function, ai-assist]
 ---
 
 # RBAC and Ownership
@@ -70,7 +70,9 @@ rateLimit(byUser)? → idempotency()? → handler`; every module `routes.ts` ret
 | Suspend doctors | — | — | ✅ |
 | Manage specialties & help articles | — | — | ✅ |
 | Read audit logs (metadata only) | — | — | ✅ |
-| `/internal/doctors/:userId/summary` | service token with `doctors:read` only | | |
+| Complaint triage | ✅ | — | — |
+| Request, read, confirm or reject AI drafts | ❌ never | ✅ assigned | ❌ never |
+| `/internal/doctors/:userId/summary` (designed, not built) | service token with `doctors:read` only | | |
 
 ## Account-state requirements
 | Route group | Requirement | Error |
@@ -124,7 +126,11 @@ not a policy check (`FOR SHARE` on the profile row, so it serializes with a susp
 | `GET /help-articles`, `GET /help-articles/:id` | patient, doctor, admin | none (published and own audience; admins see drafts; doctors may be `pending`/`active`/`rejected`, patients and admins `active`; ADR 0027) | — |
 | `POST/PATCH/DELETE /help-articles*` | admin | none | admin-action |
 | `GET /audit-logs` | admin | none | — |
-| `GET /internal/doctors/:userId/summary` | service | scope `doctors:read` | — |
+| `GET /internal/doctors/:userId/summary` (designed, not built) | service | scope `doctors:read` | — |
+| `POST /complaint-triages` (**live**, 2026-12-12) | patient (active) | `self` (acts only for the token's user; stores no text) | `ai_triage.requested` before a provider call |
+| `POST /consultations/:id/ai-summaries` (**live**) | doctor (active) | resolver `ai_summary_requester`: the caller is the consultation's doctor and not locally suspended; else `deny-not-found` | clinical-write: `ai_draft.requested` |
+| `GET /consultations/:id/ai-drafts` (**live**) | doctor (active) | resolver `ai_draft_reader`: assigned doctor, not suspended, **and** a D-R4 relationship with the patient (a draft restates records); else `deny-not-found` | clinical-read: `ai_draft.read` |
+| `PATCH /ai-drafts/:id/confirm`, `/reject` (**live**) | doctor (active) | resolver `ai_draft_reviewer`: the draft's consultation passes `ai_draft_reader`; else `deny-not-found` | clinical-write: `ai_draft.confirmed` / `.rejected` |
 
 Status changes on consultations are always audited regardless of the audit class above. Built so far: `consultation.booked`, `.rescheduled`, `.cancelled` (any caller role, `byRole` in the metadata) and `consultation.read`; since 2026-10-15 (`sessions`) also `consultation.waiting` (patient `booked → waiting` only), `.started`, `.completed` and `.no_show` (metadata `byRole`, `fromStatus`, `noteLength?`; never the note, tokens or room ids). Token-only re-joins and the waiting-room and calendar views write no audit row (no clinical field is returned).
 
@@ -150,6 +156,8 @@ Response DTOs are built with `from(entity, viewer)`:
 | Doctor profile | public view | own full view on `/doctors/me` | public view + `status` (bookable/not) |
 | Verification application | own, document metadata; URLs on demand | — | full, document metadata; URLs on demand (audited) |
 | Audit log entry | — | — | metadata only (never clinical text) |
+| AI triage result | urgency, catalog specialty, fixed strings; no model-written text | — | — |
+| AI draft | never (only the booking's fixed `emergencyMessage`) | assigned doctor: content with an unverified-draft disclaimer | never; sees only the follow-up flag and reason |
 
 ## Tests every route needs
 Unauthenticated → 401; each role not allowed → 403; allowed role non-owner → 404 (private) or 403; owner → success;
