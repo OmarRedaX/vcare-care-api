@@ -4,9 +4,9 @@ owner: care-team
 service: care-service
 status: draft
 diataxis: reference
-last_verified: 2026-11-15
+last_verified: 2026-12-14
 tags: [infrastructure, env, logging, errors, health, configuration, deployment, shutdown, postgres, redis]
-related: [overview, resilience, runbook, quickstart, deployment, capacity, foundation-spec, access-spec, doctors-spec, adr-0019-luxon-for-doctor-timezone-validation, adr-0018-db-role-split-explicit-grants-partition-function, adr-0006-health-split-redis-tier-2, adr-0016-foundation-runtime-dependencies, hub-deployment, hub-adr-0005-single-origin-edge-routing, hub-adr-0007-managed-container-platform]
+related: [overview, resilience, runbook, quickstart, deployment, capacity, foundation-spec, access-spec, doctors-spec, adr-0019-luxon-for-doctor-timezone-validation, adr-0018-db-role-split-explicit-grants-partition-function, adr-0006-health-split-redis-tier-2, adr-0016-foundation-runtime-dependencies, hub-deployment, hub-adr-0005-single-origin-edge-routing, hub-adr-0007-managed-container-platform, ai-assist]
 ---
 
 # Infrastructure — care-service
@@ -57,6 +57,13 @@ exit 1. Empty strings count as unset. **Secrets have no defaults.**
 | `VIDEO_JOIN_TOKEN_TTL_SECONDS` | `300` | | 30-3600; join token life, capped at the window close |
 | `CANCELLATION_POLICY_MINUTES` | `120` | | 0–10080; a patient cannot cancel or reschedule within this many minutes of the start (Domain rule 10); exactly this many minutes before the start is still allowed; read by `consultations` (built 2026-10-12) |
 | `AUDIT_PARTITION_MONTHS_AHEAD` | `2` | | 1–12; monthly `audit_logs` partitions the worker keeps ahead of the current UTC month ([ADR 0009](../adr/0009-audit-logs-monthly-partitions.md)) |
+| `AUDIT_RETENTION_MONTHS` | `72` | | 72–1200; the `audit-retention` loop detaches (never drops) monthly `audit_logs` partitions older than this; the database function refuses under 72 ([ADR 0036](../adr/0036-ai-and-audit-retention.md)) |
+| `AI_PROVIDER` | `off` | no | `off` \| `fake` \| `openai` ([ADR 0033](../adr/0033-llm-port-openai-responses-api.md)); `off` sends no text anywhere (kill switch); `fake` is refused when `NODE_ENV=production` |
+| `OPENAI_API_KEY` | — | **yes, no default** | required when `openai`; project-scoped key with its own spend limit; never logged |
+| `OPENAI_MODEL` | — | no | required when `openai`; `.env.example` shows `gpt-6-luna` |
+| `AI_DAILY_TOKEN_BUDGET` | `2000000` | no | input plus output tokens per UTC day across the AI features; production sizing in [capacity.md](./capacity.md) → AI assist |
+| `AI_TRIAGE_GLOBAL_PER_MINUTE` | `60` | no | 1–10000; model triage calls per minute, all patients together |
+| `OPENAI_BASE_URL` / `OPENAI_CUSTOM_HEADERS` | must be unset | | boot fails when set: the SDK would read them |
 | `CORS_ORIGINS` | `""` (none) | | comma-separated origins (`scheme://host[:port]`, no path), honoured only when `NODE_ENV=development`; production is single-origin with CORS disabled (hub ADR 0005). `.env.example` sets `http://localhost:5173` |
 | `LOG_LEVEL` | `info` | | `debug` \| `info` \| `warn` \| `error`; `debug` is rejected when `NODE_ENV=production` |
 | `RATE_LIMIT_FALLBACK_DIVISOR` | `2` | | per-instance fallback limit `max(1, floor(limit / divisor))` when Redis is down ([ADR 0006](../adr/0006-health-split-redis-tier-2.md)) |
@@ -103,7 +110,7 @@ Built by `createKnex` (`lib/knex/knex.ts`); full rationale in the [foundation sp
 |---|---|---|---|---|
 | request pool (`db`, `care-api`) | `care-api` | `DATABASE_POOL_MAX` (default 20) | 2 s server / 3 s client | 1 s |
 | readiness probe (`probeDb`, `care-api`) | `care-api-probe` | 1 | 2 s / 3 s | 1 s |
-| `care-worker` (`src/worker.ts`) | `care-worker` | 6 | 5 s / 6 s | 1 s |
+| `care-worker` (`src/worker.ts`) | `care-worker` | 10 | 5 s / 6 s | 1 s |
 | `care-migrate` (owner, `MIGRATION_DATABASE_URL`) | `care-migrate` | 1 | none | 60 s |
 
 **Database roles ([ADR 0018](../adr/0018-db-role-split-explicit-grants-partition-function.md)).** `care` is the owner:
@@ -192,7 +199,7 @@ replaced by `"[REDACTED]"`, recursively through objects and arrays; depth > 8 �
 `downloadUrl`, `uploadUrl`, `joinToken`, `authorization`, `cookie`, `setCookie`, `fullName`, `displayName`,
 `firstName`, `lastName`, `email`, `phone`, `password`, `token`, `accessToken`, `refreshToken`, `serviceToken`,
 `clientSecret`, `body`, `requestBody`, `connectionString`, `databaseUrl`, `migrationDatabaseUrl`, `headline`, `bio`,
-`reviewNote`, and the database internals `detail`, `where`, `hint`, `parameters`, `bindings`, `query`, `sql` (#13, 2026-11-02). An `Error` found under any other key or depth (`cause`, `err`, a nested list) is also replaced by its `serializeError` form, so a pg error's `detail` never leaves the process. Tests assert that captured logs contain no clinical fixture strings. Doctors validate IANA zones with
+`reviewNote`, the AI keys (`instructions`, `prompt`, `input`, `output`, `content`, `complaint`, `overview`, `symptoms`, `apiKey`, `openaiApiKey`; 2026-12-12), and the database internals `detail`, `where`, `hint`, `parameters`, `bindings`, `query`, `sql` (#13, 2026-11-02). An `Error` found under any other key or depth (`cause`, `err`, a nested list) is also replaced by its `serializeError` form, so a pg error's `detail` never leaves the process. Tests assert that captured logs contain no clinical fixture strings. Doctors validate IANA zones with
 `luxon` and canonicalize them before storage (ADR 0019). Profile writes audit changed field names in the same
 database transaction, without logging field values.
 
@@ -254,7 +261,7 @@ never changes `status` or the HTTP code (Identity has no equivalent field — a 
   `NODE_ENV=development` only) → `OPTIONS` → 404 → `express.json` (100 kB, strict) → routers → 404 → error handler.
   `x-powered-by` is disabled; Express `trust proxy` stays off.
 - CORS allowlist from `CORS_ORIGINS` in development only (single origin in production, hub ADR 0005); never on the
-  internal listener. `Cache-Control: no-store` on health and on clinical and consultation responses. The prefixes `/api/patients`, `/api/consultations`, `/api/admin` and `/api/audit-logs` (`NO_STORE_PREFIXES` in `src/routes.ts`) get it from a pre-auth middleware mounted **before** `express.json`, so parser errors (malformed JSON, oversize, wrong content type), `401`s and `404`s under them also carry it; the doctor routes keep their own per-router `noStore()`.
+  internal listener. `Cache-Control: no-store` on health and on clinical and consultation responses. The prefixes `/api/patients`, `/api/consultations`, `/api/records`, `/api/admin`, `/api/audit-logs`, `/api/complaint-triages` and `/api/ai-drafts` (`NO_STORE_PREFIXES` in `src/routes.ts`) get it from a pre-auth middleware mounted **before** `express.json`, so parser errors (malformed JSON, oversize, wrong content type), `401`s and `404`s under them also carry it; the doctor routes keep their own per-router `noStore()`.
 - Body size limits: JSON 100 kB; no multipart routes, because file bytes go straight to object storage (ADR 0013).
 - Redis sliding-window rate limits as listed above (mounted by their modules).
 - Node server timeouts: `keepAliveTimeout` 65 s, `headersTimeout` 66 s, `requestTimeout` 30 s.
@@ -291,7 +298,7 @@ never changes `status` or the HTTP code (Identity has no equivalent field — a 
   both bounded by `SHUTDOWN_TIMEOUT_MS` (`worker_stop_timeout` and exit 1 on overrun). `node dist/worker.js --once
   <loop>` runs exactly one tick of that loop, closes the pool, and exits 0 (`worker_loop_unknown` / `worker_tick_failed`
   / `worker_once_incomplete` — the tick ran but did not reach its goal, e.g. partitions not ensured or the lock held
-  elsewhere — → exit 1). Loops: `audit-partitions`, `identity-sync`, `upload-intent-purge`, `notification-outbox`, `consultation-reminders`, `notification-outbox-purge` (the last three from `notifications`), `availability-refresh` and `availability-sweep` (from `availability`, 2026-10-23), all built in `src/worker-loops.ts`. The worker pool has 6 connections (session advisory locks pin some, the sweep one for its whole pass; each notification loop and each availability batch holds at most one at a time, which is why the batch reads run sequentially; raised from 4 on 2026-10-12); it also constructs its own Redis, Identity and storage clients, closed on stop and on `--once`. A `--once availability-*` run exits 1 when Redis is unreachable within the 3 s connect bound or (sweep) the lock is held elsewhere.
+  elsewhere — → exit 1). Loops: `audit-partitions`, `identity-sync`, `upload-intent-purge`, `notification-outbox`, `consultation-reminders`, `notification-outbox-purge` (the last three from `notifications`), `availability-refresh` and `availability-sweep` (from `availability`, 2026-10-23), `ai-drafts`, `ai-retention` (from `ai-assist`, 2026-12-12) and `audit-retention` (daily, ADR 0036), all built in `src/worker-loops.ts`. The worker pool has 10 connections (session advisory locks pin some, the sweep one for its whole pass; each notification loop and each availability batch holds at most one at a time, which is why the batch reads run sequentially; raised from 4 to 6 on 2026-10-12 and to 10 on 2026-12-12 for `ai-drafts`, which holds no connection while it waits for the provider); it also constructs its own Redis, Identity and storage clients, closed on stop and on `--once`. A `--once availability-*` run exits 1 when Redis is unreachable within the 3 s connect bound or (sweep) the lock is held elsewhere.
 
 ## Local stack (compose)
 `docker-compose.yml` (`name: vcare-care`): Postgres 17 on `127.0.0.1:5433` and Redis 7 on `127.0.0.1:6380`, both on
@@ -311,11 +318,11 @@ roll-up, and the release pipeline — is platform-scope and authored in the hub
   `INTERNAL_PORT` admits only registered service clients and admin tooling.
 - Background loops (Identity-sync retrier, notification outbox, reminders, `next-available` refresh, audit
   partitions) run in the separate `care-worker` component ([ADR 0008](../adr/0008-care-worker-component.md));
-  graceful shutdown stops each loop after its current batch. As built: six loops (list under Shutdown above); the notification outbox, reminder scan and outbox purge shipped 2026-10-12 with a log-only email adapter, so **nothing is emailed yet** (the real provider is a later ADR); `next-available` refresh is not built. Access: `audit-partitions` (daily;
+  graceful shutdown stops each loop after its current batch. As built: eleven loops (list under Shutdown above); email goes through `lib/email` (`log` adapter by default, `resend` since ADR 0030). Access: `audit-partitions` (daily;
   transaction-scoped advisory lock; `audit_partitions_ensured`, metrics `audit_partition_missing`,
   `audit_default_partition_rows`).
 - Outbound: `care-api` → Identity public JWKS (`undici`, every 5 min + gated demand fetches) and internal LB, video
-  room provider, object storage; `care-worker` →
-  Identity internal LB (status writes with scopes `users:read users:status:write`; contact lookups with a **separate** token holding only `users:contact:read`, never requested by `care-api`), email provider (port `lib/email`, log-only adapter until a provider ADR; planned `EMAIL_PROVIDER_*`/`EMAIL_FROM` stay in the Planned table).
+  room provider, object storage, and the LLM provider (triage; off by default); `care-worker` →
+  Identity internal LB (status writes with scopes `users:read users:status:write`; contact lookups with a **separate** token holding only `users:contact:read`, never requested by `care-api`), email provider (port `lib/email`), and the LLM provider for draft jobs.
 
 Components, sizing, availability, metrics, and alerts: [deployment.md](./deployment.md) and [capacity.md](./capacity.md).

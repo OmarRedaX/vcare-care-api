@@ -65,6 +65,17 @@ export const REDACTED_KEYS: readonly string[] = [
     "bindings",
     "query",
     "sql",
+    // ai-assist: prompts, model input and output, draft content and the provider key (spec 7).
+    "instructions",
+    "prompt",
+    "input",
+    "output",
+    "content",
+    "complaint",
+    "overview",
+    "symptoms",
+    "apiKey",
+    "openaiApiKey",
 ];
 
 const MAX_DEPTH = 8;

@@ -4,15 +4,15 @@ owner: care-team
 service: care-service
 status: draft
 diataxis: explanation
-last_verified: 2026-11-15
+last_verified: 2026-12-14
 tags: [architecture, overview, modules, layering]
-related: [system-design, help-articles, help-articles-spec, record-attachments-spec, data-model, api, integration, infrastructure, foundation-spec, specialties-spec, doctors-spec, adr-0017-generic-helpers-and-transaction-scoping, availability, adr-0024-next-available-rank-index-free-map-and-sweep]
+related: [system-design, help-articles, help-articles-spec, record-attachments-spec, data-model, api, integration, infrastructure, foundation-spec, specialties-spec, doctors-spec, adr-0017-generic-helpers-and-transaction-scoping, availability, adr-0024-next-available-rank-index-free-map-and-sweep, ai-assist]
 ---
 
 # Architecture Overview — care-service
 
 Care is one deployable Node.js service with **two HTTP listeners**, its own PostgreSQL database, Redis, and
-three outbound ports (identity-client, video, email) plus object storage. It is a modular monolith: one module
+four outbound ports (identity-client, video, email, llm) plus object storage. It is a modular monolith: one module
 per bounded context, strict layering, no shared database with any other service. This is Care's own container
 view; the platform C4 views, deployment topology, and capacity model live in the hub
 (`../vcare-hub/architecture/overview.md`, `deployment.md`, `capacity.md`).
@@ -35,6 +35,7 @@ flowchart LR
         VID["lib/video port"]
         MAIL["lib/email port (async)"]
         STO["lib/storage port"]
+        LLM["lib/llm port"]
     end
     PG[("PostgreSQL 17<br/>care DB + btree_gist")]
     R[("Redis 7")]
@@ -42,6 +43,7 @@ flowchart LR
     IDP["identity-service<br/>:3000 JWKS · :3100 internal"]
     VP["Video room provider"]
     EP["Email provider"]
+    AIP["LLM provider (OpenAI)<br/>off by default"]
     TOOL["Admin tooling / future ai-service"]
 
     P & D & A -->|Bearer user JWT| PUB
@@ -56,6 +58,8 @@ flowchart LR
     CORE --> VID
     CORE --> MAIL
     CORE --> STO
+    CORE --> LLM
+    LLM --> AIP
     IC -->|token exchange,<br/>Cases 1-4| IDP
     VID --> VP
     MAIL --> EP
@@ -65,8 +69,8 @@ flowchart LR
 | Container | Role |
 |---|---|
 | Public listener (`PORT=3001`) | `/api/*` — every user-facing route and `/api/health/live`, `/api/health/ready`. Behind the public ingress. |
-| Internal listener (`INTERNAL_PORT=3101`) | `/internal/*` — `GET /internal/doctors/:userId/summary`, `/internal/health/live|ready`. Binds to the private interface; the ingress never routes `/internal`. |
-| `care-worker` (separate component, same image) | Identity-sync retrier (built), upload-intent purge (built), audit partitions (built), notification outbox (built), reminder scan (built), outbox purge (built), `availability-refresh` and `availability-sweep` (built 2026-10-23; the worker now also holds its own Redis connection; [availability.md](./availability.md)) ([ADR 0008](../adr/0008-care-worker-component.md), [deployment.md](./deployment.md)). |
+| Internal listener (`INTERNAL_PORT=3101`) | `/internal/*` — `/internal/health/live|ready` today; `GET /internal/doctors/:userId/summary` is designed in the contract, not built. Binds to the private interface; the ingress never routes `/internal`. |
+| `care-worker` (separate component, same image) | Identity-sync retrier (built), upload-intent purge (built), audit partitions (built), notification outbox (built), reminder scan (built), outbox purge (built), `availability-refresh` and `availability-sweep` (built 2026-10-23; the worker now also holds its own Redis connection; [availability.md](./availability.md)), `ai-drafts`, `ai-retention` and `audit-retention` (built 2026-12-12; [ai-assist.md](./ai-assist.md)) ([ADR 0008](../adr/0008-care-worker-component.md), [deployment.md](./deployment.md)). |
 | PostgreSQL | System of record for everything Care owns. `btree_gist` for the non-overlap exclusion constraint. `TIMESTAMPTZ`, UTC sessions. |
 | Redis | Derived caches (`slots:*` with `slots-ver:*`, `next-available:index`, `free-map:*`, the `next-available:refresh` set and `next-available:swept-at`, and, since slice 3, `name-index` with its `name-index:building` side key and `name-index:built-at` stamp, all built; `identity:user:*`), idempotency records (24 h), rate-limit windows. Never a source of truth. |
 | Object storage | Verification documents and record attachments under random keys; uploaded directly by browsers with presigned POSTs and turned into rows only after `complete` verifies the bytes; opened through on-demand, audited 60 s presigned GETs ([file-handling.md](./file-handling.md)). |
@@ -74,6 +78,7 @@ flowchart LR
 | identity-client (`lib/identity-client`, built for Cases 1 and 2; Cases 3, 4 and contacts planned) | The only code that calls identity-service's internal API: service-token cache, batch hydration (Case 2), status changes (Cases 1, 3, 4). |
 | Video port (`lib/video`) | Creates rooms and issues short-lived per-participant join tokens from a third-party provider. |
 | Email port (`lib/email`) | Sends notifications asynchronously; failure never affects the triggering write. |
+| LLM port (`lib/llm`) | Structured model calls behind a concurrency cap and circuit breaker; adapters `off` (default), `fake`, `openai`. The only importer of `openai`. |
 
 ## Module map
 
@@ -94,6 +99,7 @@ flowchart LR
 | `record-attachments` (built 2026-10-20) | files on a medical record: upload intent, verified `complete`, audited 60 s `download-url`, soft `DELETE` before the 24 h lock, the cap of 20; the record views' attachment metadata (`RecordAttachmentLinksService`, database only); author-only writes, admin denied | `record_attachments` (plus `upload_intents` rows of kind `record_attachment`, operated by `upload-intents`) | `upload-intents` (shared `complete` flow), `records` (`RecordLinksService.findAccessRow` / `lockForNoKeyUpdate`, the exported `record_reader` resolver), `doctors` (suspension, also re-checked inside `complete`), `patients` (relationship port), `audit`, storage (`presignDownload`). No Identity call |
 | `help-articles` (built 2026-10-29; [shard](./help-articles.md), [spec](../help-articles/spec.md)) | the help center and the Phase-2 corpus: `GET /api/help-articles` (summaries, keyset), `GET /api/help-articles/{id}`, admin `POST`, `PATCH`, `DELETE` (soft); audit actions `help_article.created`, `.updated`, `.deleted` (admin-action class); every response `private, no-cache`; not clinical data. `GET /internal/help-articles` for the Phase-2 assistant is designed (ADR 0028), not built | `help_articles` | `audit` (`AuditRecorder`), `lib/http/pagination`; no Identity call, no Redis cache, no worker loop |
 | `audit` (read API built 2026-10-09) | append-only audit log (written through `lib/audit`) and `GET /api/audit-logs`: admin-only, time-bounded `[from, to)`, keyset page with a signed cursor; no table of its own beyond three read indexes, no audit row for the read | `audit_logs` | — (written by every module through `lib/audit`; the read module calls nothing) |
+| `ai-assist` (built 2026-12-12; [shard](./ai-assist.md), [spec](../ai-assist/spec.md)) | complaint triage, parse and summary drafts, confirm or reject, token budget, draft-text retention | `ai_drafts`, `ai_usage_daily` | `lib/llm`, `consultations`, `doctors`, `patients`, `records` (history), `specialties`. No Identity call |
 | `identity-client` (lib) | outbound Identity calls and their policies | — | identity-service |
 
 Cross-module calls go through **services**, never another module's repository.
@@ -180,7 +186,7 @@ answered as an allowed preflight → `404 NotFound`; `express.json` (100 kB); th
 `assertRoutesAuthorized(app.router)`: a route without `authorize`, or without a guard before it, stops the process at
 boot (health is exempt by marker; test-only routers are mounted after the check). `server.ts` starts the JWKS cache
 (one background fetch + the 5-minute interval) and stops it first on shutdown. `care-worker` has its own Postgres pool
-(`care-worker`, 4 connections, as `care_app`) and runs the `audit-partitions`, `identity-sync` and `upload-intent-purge` loops. `care-api` and `care-worker` log in
+(`care-worker`, 10 connections, as `care_app`) and runs the loops listed in [infrastructure.md](./infrastructure.md) → Boot and shutdown. `care-api` and `care-worker` log in
 as `care_app` (member of `vcare_app`); only `care-migrate` holds the owner credential
 ([ADR 0018](../adr/0018-db-role-split-explicit-grants-partition-function.md)).
 

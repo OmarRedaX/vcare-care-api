@@ -51,7 +51,8 @@ tags:
   - name: doctors-onboarding
     description: A doctor's own profile, verification documents, and application.
   - name: doctors-discovery
-    description: Patient and admin search, doctor profile, computed slots. Not clinical data, but per viewer: every response under these three operations, error responses included, carries Cache-Control private, no-cache.
+    description: >-
+      Patient and admin search, doctor profile, computed slots. Not clinical data, but per viewer: every response under these three operations, error responses included, carries Cache-Control private, no-cache.
   - name: schedules
     description: A doctor's working hours, schedule exceptions, and consultation types.
   - name: admin-verification
@@ -68,6 +69,8 @@ tags:
     description: Help center content (Phase-2 RAG corpus). Not clinical data. Every response under /api/help-articles, error responses and the DELETE 204 included, carries Cache-Control private, no-cache, regardless of the no-store header declared on the shared response components.
   - name: audit
     description: Append-only audit log (metadata only).
+  - name: ai-assist
+    description: LLM complaint triage and doctor-confirmed drafts. Not diagnosis. Every response is Cache-Control no-store.
   - name: internal
     description: Network-isolated service-to-service endpoints (INTERNAL_PORT=3101).
 
@@ -1831,6 +1834,61 @@ paths:
           $ref: '#/components/responses/InternalError'
 
   # ─────────────────────────────────────────────────────────────── consultations
+  /api/complaint-triages:
+    post:
+      operationId: createComplaintTriage
+      tags: [ai-assist]
+      summary: Triage a complaint before booking (patient)
+      description: |
+        Returns an urgency, an optional specialty from the catalog and fixed server messages; no model-written text.
+        Nothing about the complaint is stored. A red-flag keyword answers `200` `emergency` even when AI is off, the daily
+        budget is spent or the provider fails. No `Idempotency-Key`. Limits: 5/min and 30/day per patient, 10/min per IP
+        and a global per-minute limit. A request whose text matches a red-flag keyword is not counted by those limits; only
+        a limit of 60/min per IP applies to it.
+      security:
+        - bearerUser: []
+      x-roles: [patient]
+      x-ownership: self
+      x-audit-actions: [ai_triage.requested]
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ComplaintTriageRequest'
+      responses:
+        '200':
+          description: Triage result.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    const: true
+                  data:
+                    $ref: '#/components/schemas/ComplaintTriageResult'
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AiUnavailable'
+
   /api/consultations:
     post:
       operationId: bookConsultation
@@ -1844,6 +1902,12 @@ paths:
         (`422 OutsideWorkingHours`), then inserts; an exclusion violation (SQLSTATE 23P01) maps to `409 SlotUnavailable`.
         Same key + same body replays the original 201; same key + different body → `422 IdempotencyConflict`.
         The confirmation email is queued asynchronously and never blocks or rolls back the booking.
+        **Red-flag check (always on, with or without the AI provider):** `complaintText` is matched against a fixed keyword
+        list. A match never blocks or delays the booking: the `201` carries a fixed `emergencyMessage`, and the same
+        transaction sets `needsAdminFollowup=true` with `followupReason: urgent_review` and audits
+        `consultation.urgent_followup_flagged`. A replay returns the same message and writes nothing. Without a match the
+        field is `null`. Error responses carry no message. When AI is on, a complaint parse draft is also queued in the
+        transaction (`ai_draft.requested`, at most 5 per patient per rolling 24 h); no provider call is made during booking.
         `patientTimezone` is validated, canonicalized and stored as a per-consultation snapshot; the patient profile is neither
         read nor written. `followUpOfRecordId` (optional) must reference a live medical record whose patient is the caller and
         whose doctor is the chosen doctor; otherwise `404 NotFound` (a missing and a foreign record are indistinguishable). No
@@ -1854,7 +1918,7 @@ paths:
       x-roles: [patient]
       x-ownership: self
       x-account-state: 'status active; emailVerified true'
-      x-audit-actions: [consultation.booked]
+      x-audit-actions: [consultation.booked, consultation.urgent_followup_flagged, ai_draft.requested]
       parameters:
         - $ref: '#/components/parameters/RequestId'
         - $ref: '#/components/parameters/IdempotencyKeyRequired'
@@ -1881,7 +1945,7 @@ paths:
                   success:
                     const: true
                   data:
-                    $ref: '#/components/schemas/Consultation'
+                    $ref: '#/components/schemas/BookedConsultation'
         '400':
           $ref: '#/components/responses/ValidationFailed'
         '401':
@@ -1969,7 +2033,7 @@ paths:
         - name: needsAdminFollowup
           in: query
           required: false
-          description: Admin only; the follow-up queue after suspensions and schedule blocks.
+          description: Admin only; the follow-up queue after suspensions, schedule blocks and red-flag complaints.
           schema:
             type: boolean
         - name: timezone
@@ -2180,7 +2244,10 @@ paths:
         (else `409 InvalidTransition`). Patients: not within 120 minutes of the **current** start (`409 PolicyWindowViolation`).
         Admins: any time, `reason` required (`400 ValidationFailed` when absent). The new interval keeps the stored interval
         length and passes Domain rules 1–5 inside one transaction that updates the same row, releasing the old interval
-        atomically. Every successful call writes a `consultation.rescheduled` audit row for any caller (`byRole` in the
+        atomically. An `urgent_review` follow-up flag and reason are kept; a red-flagged consultation (keyword match or flagged
+        complaint parse) gets them back even if another reason had replaced them, audited
+        `consultation.urgent_followup_flagged`; any other follow-up flag is cleared. The response
+        has no `emergencyMessage`. Every successful call writes a `consultation.rescheduled` audit row for any caller (`byRole` in the
         metadata); `x-audit: admin-action` is the policy class, not a restriction to admins. A new start equal to the current
         one is a `200` no-op (no write, no audit). A non-numeric `id` is `404 NotFound` (existence is private), not `400`.
       security:
@@ -2188,7 +2255,7 @@ paths:
       x-roles: [patient, admin]
       x-ownership: patient-owner-or-admin
       x-audit: admin-action
-      x-audit-actions: [consultation.rescheduled]
+      x-audit-actions: [consultation.rescheduled, consultation.urgent_followup_flagged]
       parameters:
         - $ref: '#/components/parameters/RequestId'
         - $ref: '#/components/parameters/IdPath'
@@ -2475,6 +2542,232 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/RecordCreateConflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/consultations/{id}/ai-summaries:
+    post:
+      operationId: requestAiSummary
+      tags: [ai-assist]
+      summary: Request a pre-consultation summary draft (assigned doctor)
+      description: |
+        No body. Only for `booked`, `waiting` or `in_progress`. While a summary is pending, a repeat returns it. At most
+        3 generations per consultation (`409 Conflict`). Generation is asynchronous. Check order: role and account status
+        `403`, not the assigned doctor or suspended `404`, AI off `503`, consultation state `409`, daily budget spent `503`.
+        Limits 10/min and 100/day per doctor. A non-numeric `id` is `404 NotFound`.
+      security:
+        - bearerUser: []
+      x-roles: [doctor]
+      x-ownership: assigned-doctor
+      x-account-state: 'status active; a locally suspended doctor receives 404'
+      x-audit: clinical-write
+      x-audit-actions: [ai_draft.requested]
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/IdPath'
+      responses:
+        '202':
+          description: The pending draft.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    const: true
+                  data:
+                    $ref: '#/components/schemas/AiDraft'
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/AiSummaryConflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AiUnavailable'
+
+  /api/consultations/{id}/ai-drafts:
+    get:
+      operationId: listAiDrafts
+      tags: [ai-assist]
+      summary: List the AI drafts of a consultation (assigned doctor)
+      description: |
+        Newest first (`createdAt`, then `id`), keyset paginated. Works when AI is off. One audit row per returned draft
+        that carries content. Limit 120/min per doctor. A non-numeric `id` is `404 NotFound`.
+      security:
+        - bearerUser: []
+      x-roles: [doctor]
+      x-ownership: assigned-doctor-with-patient-relationship
+      x-account-state: 'status active; a locally suspended doctor receives 404'
+      x-audit: clinical-read
+      x-audit-actions: [ai_draft.read]
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/IdPath'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - name: kind
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [complaint_parse, pre_consultation_summary]
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [pending, ready, failed, skipped, confirmed, rejected]
+      responses:
+        '200':
+          description: A page of drafts.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data, meta]
+                properties:
+                  success:
+                    const: true
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AiDraft'
+                  meta:
+                    $ref: '#/components/schemas/PaginationMeta'
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/ai-drafts/{id}/confirm:
+    patch:
+      operationId: confirmAiDraft
+      tags: [ai-assist]
+      summary: Confirm a ready draft (assigned doctor)
+      description: |
+        No body. Only a `ready` draft that still has content (else `409 InvalidTransition`). The content is never edited
+        and nothing is copied into a medical record. Works when AI is off and after the consultation is completed. Limit
+        30/min per doctor, shared by confirm and reject. A non-numeric `id` is `404 NotFound`.
+      security:
+        - bearerUser: []
+      x-roles: [doctor]
+      x-ownership: assigned-doctor-with-patient-relationship
+      x-account-state: 'status active; a locally suspended doctor receives 404'
+      x-audit: clinical-write
+      x-audit-actions: [ai_draft.confirmed]
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/IdPath'
+      responses:
+        '200':
+          description: The confirmed draft.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    const: true
+                  data:
+                    $ref: '#/components/schemas/AiDraft'
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/InvalidTransition'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/ai-drafts/{id}/reject:
+    patch:
+      operationId: rejectAiDraft
+      tags: [ai-assist]
+      summary: Reject a ready draft (assigned doctor)
+      description: |
+        No body. Only a `ready` draft that still has content (else `409 InvalidTransition`). The content is never edited
+        and nothing is copied into a medical record. Works when AI is off and after the consultation is completed. Limit
+        30/min per doctor, shared by confirm and reject. A non-numeric `id` is `404 NotFound`.
+      security:
+        - bearerUser: []
+      x-roles: [doctor]
+      x-ownership: assigned-doctor-with-patient-relationship
+      x-account-state: 'status active; a locally suspended doctor receives 404'
+      x-audit: clinical-write
+      x-audit-actions: [ai_draft.rejected]
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/IdPath'
+      responses:
+        '200':
+          description: The rejected draft.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    const: true
+                  data:
+                    $ref: '#/components/schemas/AiDraft'
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/InvalidTransition'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -3604,6 +3897,28 @@ components:
                 const: true
               data:
                 $ref: '#/components/schemas/PatientProfile'
+    AiUnavailable:
+      description: '`AiUnavailable`: AI is off, the daily budget is spent, or the provider failed.'
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    AiSummaryConflict:
+      description: '`InvalidTransition` (the consultation is closed) or `Conflict` (three generations already made).'
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
     ConsultationOk:
       description: The consultation (viewer-aware).
       headers:
@@ -4327,6 +4642,7 @@ components:
         - ScheduleConflictsUnconfirmed
         - IdentityUnavailable
         - VideoUnavailable
+        - AiUnavailable
         - IdempotencyConflict
         - NotFound
         - Conflict
@@ -5345,7 +5661,8 @@ components:
           type: boolean
         followupReason:
           type: [string, 'null']
-          enum: [doctor_suspended, schedule_blocked, null]
+          enum: [doctor_suspended, schedule_blocked, urgent_review, null]
+          description: '`urgent_review`: the complaint may describe an emergency. Visible to every viewer; kept across reschedule, and restored by it for a red-flagged consultation.'
         followUpOfRecordId:
           type: [integer, 'null']
           format: int64
@@ -5358,6 +5675,169 @@ components:
         updatedAt:
           type: string
           format: date-time
+    BookedConsultation:
+      description: The `201` body of `bookConsultation` only. Other consultation responses have no `emergencyMessage`.
+      allOf:
+        - $ref: '#/components/schemas/Consultation'
+        - type: object
+          required: [emergencyMessage]
+          properties:
+            emergencyMessage:
+              type: [string, 'null']
+              description: Fixed server text (English, or Arabic when the complaint has Arabic letters) when the complaint matched a red-flag keyword, else null.
+    ComplaintTriageRequest:
+      type: object
+      additionalProperties: false
+      required: [complaintText]
+      properties:
+        complaintText:
+          type: string
+          minLength: 3
+          maxLength: 4000
+    SuggestedSpecialty:
+      type: object
+      required: [id, slug, name]
+      properties:
+        id:
+          type: integer
+          format: int64
+        slug:
+          type: string
+        name:
+          type: string
+    ComplaintTriageResult:
+      type: object
+      required: [urgency, suggestedSpecialty, emergencyMessage, disclaimer]
+      properties:
+        urgency:
+          type: string
+          enum: [emergency, urgent, routine]
+        suggestedSpecialty:
+          description: An active catalog specialty, or null (always null for `emergency`).
+          oneOf:
+            - $ref: '#/components/schemas/SuggestedSpecialty'
+            - type: 'null'
+        emergencyMessage:
+          type: [string, 'null']
+        disclaimer:
+          type: string
+    AiDraft:
+      type: object
+      required: [id, consultationId, kind, status, isRedFlag, content, disclaimer, model, promptVersion, failureCode, reviewedAt, contentPurgedAt, createdAt, updatedAt]
+      properties:
+        id:
+          type: integer
+          format: int64
+        consultationId:
+          type: integer
+          format: int64
+        kind:
+          type: string
+          enum: [complaint_parse, pre_consultation_summary]
+        status:
+          type: string
+          enum: [pending, ready, failed, skipped, confirmed, rejected]
+        isRedFlag:
+          type: boolean
+        content:
+          description: Advisory model output; null until generated, and after retention erased it.
+          oneOf:
+            - $ref: '#/components/schemas/ComplaintParseContent'
+            - $ref: '#/components/schemas/ConsultationSummaryContent'
+            - type: 'null'
+        disclaimer:
+          type: string
+        model:
+          type: [string, 'null']
+        promptVersion:
+          type: [string, 'null']
+        failureCode:
+          type: [string, 'null']
+        reviewedAt:
+          type: [string, 'null']
+          format: date-time
+        contentPurgedAt:
+          type: [string, 'null']
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    ComplaintParseContent:
+      type: object
+      additionalProperties: false
+      required: [chiefComplaint, symptoms, mentionedBackground, urgency]
+      properties:
+        chiefComplaint:
+          type: string
+          maxLength: 200
+        symptoms:
+          type: array
+          maxItems: 10
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, duration, severity]
+            properties:
+              name:
+                type: string
+                maxLength: 100
+              duration:
+                type: [string, 'null']
+                maxLength: 60
+              severity:
+                type: string
+                enum: [mild, moderate, severe, unspecified]
+        mentionedBackground:
+          type: array
+          maxItems: 10
+          items:
+            type: string
+            maxLength: 150
+        urgency:
+          type: string
+          enum: [emergency, urgent, routine]
+    ConsultationSummaryContent:
+      type: object
+      additionalProperties: false
+      required: [overview, currentComplaint, history, openPoints, historyTruncated]
+      properties:
+        overview:
+          type: string
+          maxLength: 600
+        currentComplaint:
+          type: string
+          maxLength: 600
+        history:
+          type: array
+          maxItems: 5
+          items:
+            type: object
+            additionalProperties: false
+            required: [recordId, recordedAt, points]
+            properties:
+              recordId:
+                type: integer
+                format: int64
+              recordedAt:
+                type: string
+                format: date-time
+              points:
+                type: array
+                maxItems: 5
+                items:
+                  type: string
+                  maxLength: 200
+        openPoints:
+          type: array
+          maxItems: 5
+          items:
+            type: string
+            maxLength: 200
+        historyTruncated:
+          type: boolean
     ConsultationCreate:
       type: object
       additionalProperties: false

@@ -67,3 +67,21 @@ export interface RecordViewer { userId: number; role: Role }
 
 export type RecordsRoute = "create" | "get" | "update" | "timeline";
 export type RecordsPolicies = Readonly<Record<RecordsRoute, UserPolicy>>;
+
+/** A record with its amendments applied; clinical text, never logged. */
+export interface EffectiveRecord {
+    recordId: number;
+    recordedAt: Date;
+    chiefComplaint: string;
+    examinationNotes: string | null;
+    diagnosisText: string | null;
+    diagnosisCode: string | null;
+    treatmentPlan: string | null;
+}
+
+export interface EffectiveHistory {
+    /** Newest first. */
+    records: EffectiveRecord[];
+    /** Older records exist than the ones listed. */
+    hasMore: boolean;
+}

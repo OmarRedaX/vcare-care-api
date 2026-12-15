@@ -65,13 +65,19 @@ const UNDICI_RESTRICTION = {
     ],
 };
 
+const OPENAI_MESSAGE = "openai is imported only in src/lib/llm/openai.adapter.ts";
+const OPENAI_RESTRICTION = {
+    paths: [{ name: "openai", message: OPENAI_MESSAGE }],
+    patterns: [{ group: ["openai/*"], message: OPENAI_MESSAGE }],
+};
+
 const LIB_NO_APP_PATTERN = {
     group: ["**/app/**"],
     message: "lib/ must not import app/; register modules in src/bootstrap.ts",
 };
 
 /** `no-restricted-imports` options for a file group: a later config object replaces the rule, so each lists all. */
-function restrictedImports({ paths = [], patterns = [], allowJose = false, allowUndici = false } = {}) {
+function restrictedImports({ paths = [], patterns = [], allowJose = false, allowUndici = false, allowOpenAi = false } = {}) {
     return [
         "error",
         {
@@ -80,12 +86,14 @@ function restrictedImports({ paths = [], patterns = [], allowJose = false, allow
                 ...paths,
                 ...(allowJose ? [] : JOSE_RESTRICTION.paths),
                 ...(allowUndici ? [] : UNDICI_RESTRICTION.paths),
+                ...(allowOpenAi ? [] : OPENAI_RESTRICTION.paths),
             ],
             patterns: [
                 ...FORBIDDEN_PATTERNS,
                 ...patterns,
                 ...(allowJose ? [] : JOSE_RESTRICTION.patterns),
                 ...(allowUndici ? [] : UNDICI_RESTRICTION.patterns),
+                ...(allowOpenAi ? [] : OPENAI_RESTRICTION.patterns),
             ],
         },
     ];
@@ -184,6 +192,13 @@ export default tseslint.config(
         files: ["src/lib/email/resend-email.adapter.ts", "src/lib/video/livekit-video.adapter.ts"],
         rules: {
             "no-restricted-imports": restrictedImports({ patterns: [LIB_NO_APP_PATTERN], allowUndici: true }),
+        },
+    },
+    {
+        // The LLM provider SDK (ADR 0033).
+        files: ["src/lib/llm/openai.adapter.ts"],
+        rules: {
+            "no-restricted-imports": restrictedImports({ patterns: [LIB_NO_APP_PATTERN], allowOpenAi: true }),
         },
     },
     {

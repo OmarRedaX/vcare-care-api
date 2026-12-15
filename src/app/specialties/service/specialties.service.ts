@@ -27,6 +27,11 @@ export class SpecialtiesService {
         return findSpecialtiesByIds(ids, conn);
     }
 
+    /** Up to `limit` active catalog rows ordered by name (AI triage offers these to the model). */
+    async listActive(limit: number): Promise<Specialty[]> {
+        return listSpecialties({ includeInactive: false, after: null, fetch: limit }, this.db);
+    }
+
     async list(viewer: AuthContext, query: ListSpecialtiesQueryDto): Promise<Page<Specialty>> {
         const limit = resolveLimit(query.limit);
         const after = query.cursor === undefined ? null : decodeTextCursor(query.cursor, SPECIALTY_NAME_MAX_LENGTH);

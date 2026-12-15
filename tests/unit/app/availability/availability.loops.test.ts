@@ -4,6 +4,7 @@ import type Redis from "ioredis";
 import { buildAvailabilityRefreshLoop, buildAvailabilitySweepLoop } from "../../../../src/app/availability/worker/availability.loops";
 import { getEnv } from "../../../../src/lib/config/env";
 import type { IdentityClient } from "../../../../src/lib/identity-client/identity-client";
+import type { LlmPort } from "../../../../src/lib/llm/types";
 import type { Logger } from "../../../../src/lib/logger/logger";
 import type { ObjectStorage } from "../../../../src/lib/storage/object-storage";
 import type { WorkerLoopDeps } from "../../../../src/lib/worker/types";
@@ -28,7 +29,7 @@ describe("availability loop builders", () => {
 
 describe("buildWorkerLoops with the worker Redis client (AV-R25)", () => {
     const env = { ...getEnv(), AVAILABILITY_SWEEP_INTERVAL_SECONDS: 45 };
-    const deps: WorkerLoopDeps = { env, db: {} as Knex, redis: {} as Redis, logger: {} as Logger, storage: {} as ObjectStorage, identity: {} as IdentityClient };
+    const deps: WorkerLoopDeps = { env, db: {} as Knex, redis: {} as Redis, logger: {} as Logger, storage: {} as ObjectStorage, identity: {} as IdentityClient, llm: {} as LlmPort };
 
     it("should register both availability loops after the existing ones, with the env sweep interval", () => {
         const loops = buildWorkerLoops(deps);

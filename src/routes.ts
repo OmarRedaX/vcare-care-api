@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { buildAdminDoctorsRouter } from "./app/admin-doctors/routes";
+import { buildAiAssistRouter } from "./app/ai-assist/routes";
 import { buildAvailabilityRouter } from "./app/availability/routes";
 import { buildAuditRouter } from "./app/audit/routes";
 import { buildConsultationsRouter } from "./app/consultations/routes";
@@ -14,7 +15,7 @@ import { buildSpecialtiesRouter } from "./app/specialties/routes";
 import { buildVerificationRouter } from "./app/verification/routes";
 
 /** Prefixes whose every response is `Cache-Control: no-store`; `app.ts` applies it before body parsing. */
-export const NO_STORE_PREFIXES: readonly string[] = ["/api/patients", "/api/consultations", "/api/records", "/api/admin", "/api/audit-logs"];
+export const NO_STORE_PREFIXES: readonly string[] = ["/api/patients", "/api/consultations", "/api/records", "/api/admin", "/api/audit-logs", "/api/complaint-triages", "/api/ai-drafts"];
 
 /** Prefixes whose every response is `Cache-Control: private, no-cache` (per-audience, non-clinical content); `app.ts` applies it before body parsing. */
 export const PRIVATE_NO_CACHE_PREFIXES: readonly string[] = ["/api/help-articles"];
@@ -36,6 +37,8 @@ export function buildPublicRoutes(): Router {
     // Sessions first: its literals `/consultations/waiting-room` and `/consultations/calendar` must precede `GET /consultations/:id`.
     router.use(buildSessionsRouter());
     router.use(buildConsultationsRouter());
+    // AI assist: `/complaint-triages` and `/ai-drafts/:id` are their own paths; the draft routes under `/consultations/:id` are longer than `GET /consultations/:id`.
+    router.use(buildAiAssistRouter());
     // Records last: `/consultations/:id/record` and `/patients/:patientUserId/records` are distinct paths from the routers above.
     router.use(buildRecordsRouter());
     // Attachments after the records router: longer paths under `/records/:id/attachments`, no collision with `/records/:id`.

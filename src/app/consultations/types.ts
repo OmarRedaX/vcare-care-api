@@ -40,6 +40,8 @@ export interface NewConsultation {
     complaintText: string; patientTimezone: string; price: number; currency: string; idempotencyKey: string; requestHash: string;
     /** An already ownership-checked medical record id (the booking transaction verifies it); `undefined` for an ordinary booking. */
     followUpOfRecordId?: number;
+    /** The complaint matched a red flag: the row is inserted flagged with `urgent_review`. */
+    isUrgent: boolean;
 }
 /** Who is on a consultation and where it stands: no clinical text. The `records` module's creation gate and resolvers read it. */
 export interface ConsultationParties { id: number; doctorUserId: number; patientUserId: number; status: ConsultationStatus }

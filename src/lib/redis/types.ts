@@ -3,8 +3,6 @@ export interface CreateRedisOptions {
     name?: string;
 }
 
-export type BreakerState = "closed" | "open" | "half_open";
-
 export interface RedisBreakerOptions {
     /** Consecutive failures that open the breaker (default `REDIS_BREAKER_FAILURE_THRESHOLD`). */
     failureThreshold?: number;

@@ -3,8 +3,7 @@ import { timestampCursorSelect } from "../../../lib/http/pagination/timestamp-cu
 import { db } from "../../../lib/knex/knex";
 import { MAX_DURATION_MINUTES } from "../constants";
 import { Consultation } from "../entity/consultation.entity";
-import { ConsultationScope, ConsultationStatus } from "../enums";
-import type { FollowupReason } from "../enums";
+import { ConsultationScope, ConsultationStatus, FollowupReason } from "../enums";
 import type {
     CandidateRow, CandidateWindow, ConsultationListDbRow, ConsultationParties, ConsultationListRow, ConsultationListEntry, ConsultationListFilter, ConsultationRow, FlaggedRow,
     FutureFlaggedRow, DeliveryDbRow, ReminderDbRow, NewConsultation, TransitionChanges,
@@ -91,6 +90,7 @@ export async function insertConsultation(input: NewConsultation, trx: Knex.Trans
         starts_at: input.startsAt, ends_at: input.endsAt, status: ConsultationStatus.Booked, complaint_text: input.complaintText,
         patient_timezone: input.patientTimezone, price: input.price, currency: input.currency, idempotency_key: input.idempotencyKey,
         request_hash: input.requestHash, follow_up_of_record_id: input.followUpOfRecordId ?? null,
+        needs_admin_followup: input.isUrgent, followup_reason: input.isUrgent ? FollowupReason.UrgentReview : null,
     }).returning([...CONSULTATION_COLUMNS]);
     const row = rows[0];
     if (row === undefined) throw new Error("consultation_insert_returned_no_row");
@@ -98,14 +98,20 @@ export async function insertConsultation(input: NewConsultation, trx: Knex.Trans
 }
 
 /**
- * Moves a `booked` row to a new interval (status stays `booked`), resets the reminder marks and clears the follow-up flag.
+ * Moves a `booked` row to a new interval (status stays `booked`), resets the reminder marks and clears the follow-up flag, except
+ * `urgent_review`: the complaint does not change with the time, so that flag and reason stay. A `redFlagged` consultation gets them
+ * (back) even when another reason had replaced them.
  * Zero rows -> `undefined` (the row left `booked` meanwhile). An overlap raises 23P01.
  */
-export async function rescheduleRow(current: Consultation, startsAt: Date, endsAt: Date, trx: Knex.Transaction): Promise<Consultation | undefined> {
+export async function rescheduleRow(current: Consultation, startsAt: Date, endsAt: Date, redFlagged: boolean,
+    trx: Knex.Transaction): Promise<Consultation | undefined> {
     const rows: ConsultationRow[] = await trx("consultations").where("id", current.id).where("status", ConsultationStatus.Booked).whereNull("deleted_at")
         .update({
-            starts_at: startsAt, ends_at: endsAt, reminder_24h_sent_at: null, reminder_1h_sent_at: null, needs_admin_followup: false,
-            followup_reason: null, updated_at: trx.fn.now(),
+            starts_at: startsAt, ends_at: endsAt, reminder_24h_sent_at: null, reminder_1h_sent_at: null,
+            needs_admin_followup: redFlagged ? true : trx.raw("(followup_reason IS NOT DISTINCT FROM ?)", [FollowupReason.UrgentReview]),
+            followup_reason: redFlagged ? FollowupReason.UrgentReview
+                : trx.raw("CASE WHEN followup_reason = ? THEN followup_reason END", [FollowupReason.UrgentReview]),
+            updated_at: trx.fn.now(),
         }).returning([...CONSULTATION_COLUMNS]);
     const row = rows[0];
     return row === undefined ? undefined : toEntity(row, current.consultationTypeName);
@@ -121,6 +127,17 @@ export async function applyTransition(current: Consultation, from: readonly Cons
         .update({ ...changes, status: to, updated_at: trx.fn.now() }).returning([...CONSULTATION_COLUMNS]);
     const row = rows[0];
     return row === undefined ? undefined : toEntity(row, current.consultationTypeName);
+}
+
+/**
+ * A worker-raised red flag (ai-assist spec 3.9), by primary key: only an open consultation, and only when it is not already flagged
+ * `urgent_review`, so the flag is written and audited once. Zero rows -> `false`.
+ */
+export async function flagUrgentReview(id: number, trx: Knex.Transaction): Promise<boolean> {
+    const updated = await trx("consultations").where("id", id).whereIn("status", [...NON_TERMINAL_STATUSES]).whereNull("deleted_at")
+        .whereRaw("NOT (needs_admin_followup AND followup_reason IS NOT DISTINCT FROM ?)", [FollowupReason.UrgentReview])
+        .update({ needs_admin_followup: true, followup_reason: FollowupReason.UrgentReview, updated_at: trx.fn.now() });
+    return updated === 1;
 }
 
 /**

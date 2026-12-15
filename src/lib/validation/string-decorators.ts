@@ -1,4 +1,5 @@
-import { registerDecorator } from "class-validator";
+import { registerDecorator, type ValidationOptions } from "class-validator";
+import { isSafeModelText } from "../../pkg/utils/model-text";
 import type { ControlCharacterPolicy } from "./types";
 
 /** JSON Schema and Postgres char_length count Unicode code points. */
@@ -50,6 +51,27 @@ export function NotBlank(): PropertyDecorator {
             },
             defaultMessage(): string {
                 return "must not be blank";
+            },
+        },
+    });
+}
+
+/**
+ * Text a model wrote: a string of `min`..`max` code points with no URL or scheme, markup, email address or phone number, and equal to
+ * its normalised form. It is rejected, never repaired (ai-assist spec 3.7).
+ */
+export function IsSafeModelText(min: number, max: number, options?: ValidationOptions): PropertyDecorator {
+    return (target, propertyKey) => registerDecorator({
+        name: "isSafeModelText",
+        target: target.constructor,
+        propertyName: String(propertyKey),
+        ...(options !== undefined ? { options } : {}),
+        validator: {
+            validate(value: unknown): boolean {
+                return isSafeModelText(value, min, max);
+            },
+            defaultMessage(): string {
+                return `must be plain text of ${min} to ${max} code points`;
             },
         },
     });

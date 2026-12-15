@@ -1,4 +1,9 @@
 import { instanceCachingFactory } from "tsyringe";
+import { AiAssistController } from "./app/ai-assist/controller/ai-assist.controller";
+import { AiBudgetService } from "./app/ai-assist/service/ai-budget.service";
+import { AiDraftQueueService } from "./app/ai-assist/service/ai-draft-queue.service";
+import { AiDraftsService } from "./app/ai-assist/service/ai-drafts.service";
+import { ComplaintTriageService } from "./app/ai-assist/service/complaint-triage.service";
 import { AvailabilityController } from "./app/availability/controller/availability.controller";
 import { AvailabilityChangeListener } from "./app/availability/service/availability-change.listener";
 import { AvailabilityService } from "./app/availability/service/availability.service";
@@ -49,6 +54,7 @@ import { UploadIntentsService } from "./app/upload-intents/service/upload-intent
 import { VerificationController } from "./app/verification/controller/verification.controller";
 import { VerificationService } from "./app/verification/service/verification.service";
 import { IdentityClient } from "./lib/identity-client/identity-client";
+import { createLlmPort } from "./lib/llm/create-llm-port";
 import { createVideoProvider } from "./lib/video/create-video-provider";
 import { S3Adapter } from "./lib/storage/s3.adapter";
 import type { Env } from "./lib/config/types";
@@ -123,6 +129,8 @@ export function registerDependencies(env: Env): void {
     container.registerSingleton(TOKENS.RecordQueriesService, RecordQueriesService);
     container.registerSingleton(TOKENS.RecordsController, RecordsController);
     container.registerSingleton(TOKENS.RecordAttachmentsController, RecordAttachmentsController);
+    // Before `consultations`, which queues the parse job inside its booking transaction.
+    container.registerSingleton(TOKENS.AiDraftQueueService, AiDraftQueueService);
     container.registerSingleton(TOKENS.ConsultationsService, ConsultationsService);
     container.registerSingleton(TOKENS.ConsultationQueriesService, ConsultationQueriesService);
     container.registerSingleton(TOKENS.ConsultationsController, ConsultationsController);
@@ -132,6 +140,12 @@ export function registerDependencies(env: Env): void {
     container.registerSingleton(TOKENS.SessionsService, SessionsService);
     container.registerSingleton(TOKENS.SessionQueriesService, SessionQueriesService);
     container.registerSingleton(TOKENS.SessionsController, SessionsController);
+    // AI assist: the port is built lazily (first resolve is the router build at boot); tests rebind `TOKENS.LlmPort` to a stub.
+    container.register(TOKENS.LlmPort, { useFactory: instanceCachingFactory(() => createLlmPort(env)) });
+    container.registerSingleton(TOKENS.AiBudgetService, AiBudgetService);
+    container.registerSingleton(TOKENS.ComplaintTriageService, ComplaintTriageService);
+    container.registerSingleton(TOKENS.AiDraftsService, AiDraftsService);
+    container.registerSingleton(TOKENS.AiAssistController, AiAssistController);
     // Port for `patients`: the doctor-patient relationship is answered by the consultations service.
     container.register(TOKENS.PatientRelationship, { useFactory: (c) => c.resolve<ConsultationsService>(TOKENS.ConsultationsService) });
 }

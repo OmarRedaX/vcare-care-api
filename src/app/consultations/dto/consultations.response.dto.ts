@@ -1,3 +1,4 @@
+import { emergencyMessageFor } from "../../../pkg/utils/red-flags";
 import { toIsoInZone } from "../../../pkg/utils/time";
 import type { Consultation } from "../entity/consultation.entity";
 import type { ConsultationView, ConsultationViewer, ParticipantView } from "../types";
@@ -70,5 +71,15 @@ export class ConsultationResponseDto {
         };
         if (view.detail && viewer.role !== "admin") dto.complaintText = entity.complaintText;
         return dto;
+    }
+}
+
+/** The `201` body of a booking only: the consultation plus the fixed emergency string, or `null` (ai-assist spec 3.8.1). */
+export class BookedConsultationResponseDto extends ConsultationResponseDto {
+    emergencyMessage!: string | null;
+
+    /** Recomputed from the stored complaint text, so a replay from the database answers the same. */
+    static override from(entity: Consultation, viewer: ConsultationViewer, view: ConsultationView): BookedConsultationResponseDto {
+        return { ...ConsultationResponseDto.from(entity, viewer, view), emergencyMessage: emergencyMessageFor(entity.complaintText) };
     }
 }

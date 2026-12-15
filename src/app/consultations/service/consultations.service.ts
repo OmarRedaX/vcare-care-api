@@ -6,10 +6,13 @@ import { TOKENS } from "../../../lib/di/tokens";
 import { Conflict, IdempotencyConflict, NotFound } from "../../../lib/error/errors";
 import { exclusionViolationConstraint, uniqueViolationConstraint } from "../../../lib/knex/pg-errors";
 import type { AuthContext, Clock } from "../../../lib/types/types";
+import { logger } from "../../../lib/logger/logger";
 import { canonicalIanaTimezone } from "../../../lib/validation/timezone-decorator";
 import { addDays, localDateOf } from "../../../pkg/slots/local-date";
 import { isSlotOnGrid } from "../../../pkg/slots/slot-fit";
+import { matchRedFlags, RED_FLAG_LIST_VERSION } from "../../../pkg/utils/red-flags";
 import { toMs } from "../../../pkg/utils/time";
+import { AiDraftQueueService } from "../../ai-assist/service/ai-draft-queue.service";
 import { DoctorsService } from "../../doctors/service/doctors.service";
 import { RecordLinksService } from "../../records/service/record-links.service";
 import { OutboxKind } from "../../notifications/enums";
@@ -21,7 +24,7 @@ import {
     CONSULTATION_ENTITY_TYPE, EXCL_CONSULTATIONS_DOCTOR_NO_OVERLAP, OPEN_DAYS_MARGIN, UQ_CONSULTATIONS_IDEMPOTENCY,
 } from "../constants";
 import type { Consultation } from "../entity/consultation.entity";
-import { CancelledBy, ConsultationAuditAction, ConsultationChangeKind, ConsultationStatus } from "../enums";
+import { CancelledBy, ConsultationAuditAction, ConsultationChangeKind, ConsultationStatus, FollowupReason } from "../enums";
 import {
     BeyondBookingHorizon, BookingInPast, DoctorNotBookable, InvalidTransition, OutsideWorkingHours, PolicyWindowViolation,
     ReasonRequiredOnCancel, ReasonRequiredOnReschedule, SlotUnavailable,
@@ -55,6 +58,7 @@ export class ConsultationsService implements PatientRelationshipChecker {
         @inject(TOKENS.NotificationsService) private readonly notifications: NotificationsService,
         @inject(TOKENS.ConsultationRowsService) private readonly rows: ConsultationRowsService,
         @inject(TOKENS.RecordLinksService) private readonly records: RecordLinksService,
+        @inject(TOKENS.AiDraftQueueService) private readonly aiDrafts: AiDraftQueueService,
     ) {}
 
     async book(actor: AuthContext, input: BookInput, idempotencyKey: string, requestHash: string): Promise<Consultation> {
@@ -67,7 +71,10 @@ export class ConsultationsService implements PatientRelationshipChecker {
             if (uniqueViolationConstraint(error) !== UQ_CONSULTATIONS_IDEMPOTENCY) throw error;
             result = { consultation: await this.replayAfterRace(actor.userId, idempotencyKey, requestHash), changed: false };
         }
-        if (result.changed) await this.rows.notifyChanged(ConsultationChangeKind.Booked, result.consultation);
+        if (result.changed) {
+            if (result.consultation.followupReason === FollowupReason.UrgentReview) logger.metric("ai_red_flag_flagged", 1, { source: "keyword" });
+            await this.rows.notifyChanged(ConsultationChangeKind.Booked, result.consultation);
+        }
         return result.consultation;
     }
 
@@ -89,16 +96,25 @@ export class ConsultationsService implements PatientRelationshipChecker {
             await this.assertOnGrid(doctor.profileId, doctor.timezone, input.startsAtMs, type.durationMinutes, trx);
             const startsAt = new Date(input.startsAtMs);
             const endsAt = new Date(input.startsAtMs + type.durationMinutes * MINUTE_MS);
+            // In memory, whatever AI_PROVIDER is: a hit never blocks or changes the booking, it flags the row for admin follow-up.
+            const isUrgent = matchRedFlags(input.complaintText);
             const created = await insertConsultation({
                 doctorUserId: doctor.userId, patientUserId: actor.userId, consultationTypeId: type.id, typeName: type.name, startsAt, endsAt,
                 complaintText: input.complaintText, patientTimezone: canonicalIanaTimezone(input.patientTimezone), price: type.price,
-                currency: type.currency, idempotencyKey, requestHash, followUpOfRecordId: input.followUpOfRecordId,
+                currency: type.currency, idempotencyKey, requestHash, followUpOfRecordId: input.followUpOfRecordId, isUrgent,
             }, trx);
             await this.notifications.enqueue(trx, this.partyMessages(OutboxKind.BookingConfirmed, created,
                 { startsAt: startsAt.toISOString(), endsAt: endsAt.toISOString() }));
             await this.audit.record(trx, { actor: actorFromAuth(actor), action: ConsultationAuditAction.Booked, entityType: CONSULTATION_ENTITY_TYPE,
                 entityId: created.id, metadata: { doctorUserId: created.doctorUserId, patientUserId: created.patientUserId,
                     consultationTypeId: created.consultationTypeId, startsAt: startsAt.toISOString(), endsAt: endsAt.toISOString() } });
+            if (isUrgent) {
+                await this.audit.record(trx, { actor: actorFromAuth(actor), action: ConsultationAuditAction.UrgentFollowupFlagged,
+                    entityType: CONSULTATION_ENTITY_TYPE, entityId: created.id, metadata: { source: "keyword", listVersion: RED_FLAG_LIST_VERSION } });
+            }
+            // Queued, never generated here: a row and its audit row when AI is on, nothing when it is off.
+            await this.aiDrafts.queueComplaintParse(trx, { consultationId: created.id, patientUserId: actor.userId, isRedFlag: isUrgent,
+                actor: actorFromAuth(actor) });
             return { consultation: created, changed: true };
         });
     }
@@ -148,13 +164,19 @@ export class ConsultationsService implements PatientRelationshipChecker {
             await this.assertOnGrid(doctor.profileId, doctor.timezone, input.startsAtMs, durationMs / MINUTE_MS, trx);
             const startsAt = new Date(input.startsAtMs);
             const endsAt = new Date(input.startsAtMs + durationMs);
-            const updated = await rescheduleRow(row, startsAt, endsAt, trx);
+            // Red-flagged by the complaint or by its parse draft: the flag comes back even if a block or suspension replaced the reason.
+            const redFlagged = matchRedFlags(row.complaintText) || await this.aiDrafts.hasRedFlaggedParse(row.id, trx);
+            const updated = await rescheduleRow(row, startsAt, endsAt, redFlagged, trx);
             if (updated === undefined) throw InvalidTransition;
             await this.notifications.enqueue(trx, this.partyMessages(OutboxKind.Rescheduled, updated, {
                 previousStartsAt: row.startsAt.toISOString(), startsAt: startsAt.toISOString(), endsAt: endsAt.toISOString(), byRole: actor.role }));
             await this.audit.record(trx, { actor: actorFromAuth(actor), action: ConsultationAuditAction.Rescheduled, entityType: CONSULTATION_ENTITY_TYPE,
                 entityId: updated.id, metadata: { byRole: actor.role, fromStartsAt: row.startsAt.toISOString(), toStartsAt: startsAt.toISOString(),
                     ...this.reasonMetadata(input.reason) } });
+            if (redFlagged && row.followupReason !== FollowupReason.UrgentReview) {
+                await this.audit.record(trx, { actor: actorFromAuth(actor), action: ConsultationAuditAction.UrgentFollowupFlagged,
+                    entityType: CONSULTATION_ENTITY_TYPE, entityId: updated.id, metadata: { source: "reschedule", previousReason: row.followupReason } });
+            }
             return { consultation: updated, changed: true };
         });
     }

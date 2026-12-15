@@ -4,7 +4,7 @@ owner: care-team
 service: care-service
 status: draft
 diataxis: explanation
-last_verified: 2026-10-20
+last_verified: 2026-12-14
 tags: [records, clinical, privacy, audit, attachments, amendments]
 related: [consultation-lifecycle, rbac, data-model, future, file-handling, records-spec, record-attachments-spec]
 ---
@@ -157,6 +157,8 @@ Care guarantees the boundary the AI service must work within:
 - AI-produced clinical artifacts (complaint parsing, pre-consultation summary, ICD-10 suggestions) are stored as
   **drafts** that the assigned doctor must confirm before they become part of a record.
 - AI never diagnoses, prescribes, or decides treatment; red-flag symptoms escalate to a human immediately.
-- The AI service authenticates with its own service client and scopes through Identity; it never reads Care's
-  database and never uses a user token on `/internal/*`.
-Draft storage and its endpoints are designed when Phase 2 starts ([future.md](./future.md)).
+- Complaint parsing and the pre-consultation summary run **inside care-service** (built 2026-12-12, off by default, never run against real OpenAI): drafts are
+  stored in `ai_drafts`, sends and reads are audited, and the text is erased on a schedule
+  ([ai-assist.md](./ai-assist.md)).
+- Any later separate AI service authenticates with its own service client and scopes through Identity; it never reads
+  Care's database and never uses a user token on `/internal/*`.
