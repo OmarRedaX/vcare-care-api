@@ -7,27 +7,27 @@ Owns **the medical marketplace**: doctor profiles and verification, specialties,
 availability, consultations and the video session lifecycle, patient profiles, medical records, the help
 center, and the audit log.
 
-> **Status: foundation landed — domain modules next.** The service runs: Express 5 on a public and an
-> internal listener, config, DI, errors, logging, request ids, validation, Knex, Redis, idempotency, rate
-> limiting, graceful shutdown, worker loop, health probes, the `btree_gist` migration, Docker and CI.
-> The shared access base (JWKS user guard, `authorize`, audit log, worker partition loop — [`docs/access/`](./docs/access/))
-> is built and tested: `npm test` 48 suites / 760 tests pass; `npm run test:integration` 18 suites, 189 passed,
-> 2 SIGTERM cases skipped on Windows (green on Linux CI) (2026-10-03, after the access fix-review). Manual QA ([`docs/foundation/manual-qa.md`](./docs/foundation/manual-qa.md),
-> `scripts/curl-test-foundation.sh`) passed 50 of 52 scenarios. No domain endpoints exist yet;
-> [`contracts/openapi.yaml`](./contracts/openapi.yaml) is the design they get built against.
+> **Status: all planned modules are built.** Specialties, doctor onboarding and verification, admin
+> suspend/reinstate, schedules, search and computed slots, booking and the consultation lifecycle, video sessions,
+> patient profiles, medical records and attachments, notifications, the help center, and the audit log are on
+> `main`. LLM complaint triage and pre-consultation summaries (`ai-assist`) are in review in
+> [PR #66](https://github.com/OmarRedaX/vcare-care-api/pull/66) and are not on `main` yet.
 >
-> **Open:** 4 product bugs found by tests and QA, 3 of them pinned as `test.failing` (pg error messages leak
-> request values into logs, raw Knex console output during a Postgres outage, `INTERNAL_HOST` accepts
-> non-IPs, `OPTIONS` on a known path answers 200) — see
-> [`docs/foundation/tasks.md`](./docs/foundation/tasks.md). The foundation review
-> ([`docs/foundation/reviews/`](./docs/foundation/reviews/)) has 24 open findings (9 current: 4 Medium, 5
-> Low; 15 latent, surfacing once domain modules land). `/update-docs foundation` has not run yet.
+> **Verified 2026-12-23 on `main`:** `npm test` 213 suites / 3876 tests pass. Integration tests run in CI and were
+> not re-run locally for this update.
+>
+> **Not built:** `GET /internal/doctors/{userId}/summary` and `GET /internal/help-articles`, both designed for the
+> Phase-2 AI service.
+>
+> **Not yet proven end to end:** nothing is deployed, no real email has been sent through Resend, the video join has
+> not been tried from a browser (there is no client), and doctor approval and suspension have only been tested
+> against a fake Identity.
 
 ## Stack
 
 Node.js 24 · TypeScript 5.9 · Express 5 · tsyringe (DI) · Knex + PostgreSQL 17 (`btree_gist`) ·
-ioredis + Redis 7 · zod (env schema) · class-validator / class-transformer (DTOs) · Jest + supertest ·
-ESLint 9.
+ioredis + Redis 7 · zod (env schema) · class-validator / class-transformer (DTOs) · jose (JWT verification) ·
+luxon · undici · AWS SDK v3 (S3) · self-hosted LiveKit (video) · Resend (email) · Jest + supertest · ESLint 9.
 
 One image, two processes: **care-api** (`src/server.ts` — public `:3001` under `/api`, internal `:3101`
 under `/internal`) and **care-worker** (`src/worker.ts` — [ADR 0008](./docs/adr/0008-care-worker-component.md)).
@@ -38,10 +38,15 @@ Ports sit one above identity-service so both stacks run side by side.
 ```bash
 npm install
 cp .env.example .env                      # synthetic local values; .env is gitignored
-docker compose up -d postgres redis       # Postgres 17 on 5433, Redis 7 on 6380
+docker compose up -d postgres redis minio minio-setup   # Postgres 5433, Redis 6380, MinIO 9002
 npm run migrate                           # apply migrations (rollback / status also available)
+npm run migrate:ensure-app-login          # create the care_app login the service connects as
 npm run dev                               # public :3001, internal :3101
+npm run dev:worker                        # care-worker background loops
 ```
+
+Authenticated routes need a running [identity-service](https://github.com/OmarRedaX/vcare-identity-api) on
+`:3000` / `:3100` with a service client registered for Care.
 
 Check both listeners:
 
@@ -50,8 +55,8 @@ curl -s http://localhost:3001/api/health/ready
 curl -s http://localhost:3101/internal/health/ready
 ```
 
-`docker compose up -d` instead brings up the whole stack (postgres, redis, migrate, care-api, care-worker) from
-the image. See [`docs/quickstart.md`](./docs/quickstart.md) for the full walkthrough.
+`docker compose up -d --build` instead brings up the whole stack (Postgres, Redis, MinIO, LiveKit, migrate,
+care-api, care-worker) from the image. See [`docs/quickstart.md`](./docs/quickstart.md) for the full walkthrough.
 
 ## Test and check
 
@@ -71,9 +76,9 @@ npm run test:infra:down
 | [CLAUDE.md](./CLAUDE.md) | binding rules: stack, layering, security, clinical rules, workflow |
 | [docs/INDEX.md](./docs/INDEX.md) | service docs router (architecture, runbook, quickstart, ADRs) |
 | [contracts/openapi.yaml](./contracts/openapi.yaml) | the HTTP API — source of truth |
-| [docs/architecture/](./docs/architecture/) | overview, api, data-model, rbac, scheduling-slots, clinical-records, file-handling, integration, resilience, infrastructure, deployment, capacity |
-| [docs/adr/](./docs/adr/) | service-level decisions (0001–0017) |
-| [docs/foundation/](./docs/foundation/) | the foundation module: brainstorm, spec, task list, manual QA, open review |
+| [docs/architecture/](./docs/architecture/) | overview, api, data-model, rbac, availability, scheduling-slots, consultation-lifecycle, clinical-records, file-handling, help-articles, integration, resilience, infrastructure, deployment, capacity |
+| [docs/adr/](./docs/adr/) | service-level decisions (0001–0031) |
+| `docs/<module>/` | per-module brainstorm, spec, task list, and manual QA, for example [docs/consultations/](./docs/consultations/) |
 
 Platform-wide docs (overview, deployment, capacity, integration, data ownership) live only in the hub —
 see hub [ADR 0008](https://github.com/OmarRedaX/Vcare/blob/main/adr/0008-doc-placement-by-scope.md).
