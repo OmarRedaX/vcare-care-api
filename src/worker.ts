@@ -5,13 +5,15 @@ import { runMain } from "./lib/lifecycle/run-main";
 import { logger } from "./lib/logger/logger";
 import { closeRedis, connectWithin, createRedis } from "./lib/redis/redis";
 import { IdentityClient } from "./lib/identity-client/identity-client";
+import { createLlmPort } from "./lib/llm/create-llm-port";
 import { S3Adapter } from "./lib/storage/s3.adapter";
 import { LoopRunner } from "./lib/worker/loop-runner";
 import type { WorkerLoop } from "./lib/worker/types";
 import { buildWorkerLoops } from "./worker-loops";
 
 // Session advisory locks pin connections (singleton purge + per-intent/per-doctor), so keep headroom for transactions.
-const WORKER_POOL_MAX = 6;
+// Raised from 6 to 10 for the `ai-drafts` loop, which processes up to 5 jobs at once.
+const WORKER_POOL_MAX = 10;
 const WORKER_STATEMENT_TIMEOUT_MS = 5_000;
 const ONCE_DRAIN_TIMEOUT_MS = 5_000;
 /**
@@ -68,7 +70,8 @@ function main(): void | Promise<void> {
     const identity = new IdentityClient({ env, redis });
     const storage = new S3Adapter({ bucket: env.STORAGE_BUCKET, region: env.STORAGE_REGION, endpoint: env.STORAGE_ENDPOINT, accessKeyId: env.STORAGE_ACCESS_KEY_ID, secretAccessKey: env.STORAGE_SECRET_ACCESS_KEY, forcePathStyle: env.STORAGE_FORCE_PATH_STYLE });
     const closeAll = async (): Promise<void> => { await identity.close(); await closeRedis(redis); await workerDb.destroy(); };
-    const loops = buildWorkerLoops({ env, db: workerDb, redis, logger, storage, identity });
+    const llm = createLlmPort(env);
+    const loops = buildWorkerLoops({ env, db: workerDb, redis, logger, storage, identity, llm });
 
     const onceAt = process.argv.indexOf("--once");
     if (onceAt !== -1) {

@@ -1,6 +1,7 @@
 import type { Knex } from "knex";
 import type Redis from "ioredis";
 import type { Env } from "../config/types";
+import type { LlmPort } from "../llm/types";
 import type { Logger } from "../logger/logger";
 import type { ObjectStorage } from "../storage/object-storage";
 import type { IdentityClient } from "../identity-client/identity-client";
@@ -35,4 +36,6 @@ export interface WorkerLoopDeps {
     logger: Logger;
     storage: ObjectStorage;
     identity: IdentityClient;
+    /** The language model port (`lib/llm`); only the `ai-drafts` loop calls it. */
+    llm: LlmPort;
 }

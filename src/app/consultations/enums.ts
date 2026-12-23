@@ -19,6 +19,8 @@ export enum CancelledBy {
 export enum FollowupReason {
     DoctorSuspended = "doctor_suspended",
     ScheduleBlocked = "schedule_blocked",
+    /** The booking complaint may describe an emergency; kept across reschedule (ai-assist spec 3.8.1). */
+    UrgentReview = "urgent_review",
 }
 
 export enum ConsultationScope {
@@ -29,6 +31,7 @@ export enum ConsultationScope {
 
 export enum ConsultationAuditAction {
     Booked = "consultation.booked",
+    UrgentFollowupFlagged = "consultation.urgent_followup_flagged",
     Rescheduled = "consultation.rescheduled",
     Cancelled = "consultation.cancelled",
     Read = "consultation.read",

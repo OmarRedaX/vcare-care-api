@@ -63,7 +63,15 @@ export interface Env {
     /** Sender address for `resend`; must be on a domain verified in Resend (or `onboarding@resend.dev` for a first local test). */
     EMAIL_PROVIDER_FROM?: string;
     EMAIL_PROVIDER_BASE_URL: string;
+    /** `off` sends nothing (kill switch); `fake` is refused in production; `openai` needs the key and the model. */
+    AI_PROVIDER: "off" | "fake" | "openai";
+    /** SECRET: never logged. */
+    OPENAI_API_KEY?: string;
+    OPENAI_MODEL?: string;
+    AI_DAILY_TOKEN_BUDGET: number;
+    AI_TRIAGE_GLOBAL_PER_MINUTE: number;
     AUDIT_PARTITION_MONTHS_AHEAD: number;
+    AUDIT_RETENTION_MONTHS: number;
     CORS_ORIGINS: string[];
     LOG_LEVEL: LogLevel;
     RATE_LIMIT_FALLBACK_DIVISOR: number;

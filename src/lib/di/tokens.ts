@@ -88,4 +88,12 @@ export const TOKENS = {
     RecordAttachmentLinksService: Symbol.for("RecordAttachmentLinksService"),
     RecordAttachmentsService: Symbol.for("RecordAttachmentsService"),
     RecordAttachmentsController: Symbol.for("RecordAttachmentsController"),
+    /** Port: the language model (`lib/llm`, ADR 0033); tests bind a scripted stub. */
+    LlmPort: Symbol.for("LlmPort"),
+    AiBudgetService: Symbol.for("AiBudgetService"),
+    ComplaintTriageService: Symbol.for("ComplaintTriageService"),
+    AiAssistController: Symbol.for("AiAssistController"),
+    /** The parse job a booking queues; depends only on the env and the audit recorder, so `consultations` injects it. */
+    AiDraftQueueService: Symbol.for("AiDraftQueueService"),
+    AiDraftsService: Symbol.for("AiDraftsService"),
 } as const;

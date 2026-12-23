@@ -9,25 +9,25 @@ center, and the audit log.
 
 > **Status: all planned modules are built.** Specialties, doctor onboarding and verification, admin
 > suspend/reinstate, schedules, search and computed slots, booking and the consultation lifecycle, video sessions,
-> patient profiles, medical records and attachments, notifications, the help center, and the audit log are on
-> `main`. LLM complaint triage and pre-consultation summaries (`ai-assist`) are in review in
-> [PR #66](https://github.com/OmarRedaX/vcare-care-api/pull/66) and are not on `main` yet.
+> patient profiles, medical records and attachments, notifications, the help center, the audit log, and LLM
+> complaint triage and pre-consultation summaries (`ai-assist`).
 >
-> **Verified 2026-12-23 on `main`:** `npm test` 213 suites / 3876 tests pass. Integration tests run in CI and were
-> not re-run locally for this update.
+> **Verified 2026-12-23:** `npm test` 229 suites / 4633 tests pass, typecheck and lint clean. Integration tests run
+> in CI and were not re-run locally for this update.
 >
 > **Not built:** `GET /internal/doctors/{userId}/summary` and `GET /internal/help-articles`, both designed for the
 > Phase-2 AI service.
 >
 > **Not yet proven end to end:** nothing is deployed, no real email has been sent through Resend, the video join has
-> not been tried from a browser (there is no client), and doctor approval and suspension have only been tested
-> against a fake Identity.
+> not been tried from a browser (there is no client), doctor approval and suspension have only been tested
+> against a fake Identity, and the LLM features have never run against real OpenAI (`AI_PROVIDER=off` by default,
+> synthetic data only).
 
 ## Stack
 
 Node.js 24 · TypeScript 5.9 · Express 5 · tsyringe (DI) · Knex + PostgreSQL 17 (`btree_gist`) ·
 ioredis + Redis 7 · zod (env schema) · class-validator / class-transformer (DTOs) · jose (JWT verification) ·
-luxon · undici · AWS SDK v3 (S3) · self-hosted LiveKit (video) · Resend (email) · Jest + supertest · ESLint 9.
+luxon · undici · AWS SDK v3 (S3) · self-hosted LiveKit (video) · Resend (email) · OpenAI (off by default) · Jest + supertest · ESLint 9.
 
 One image, two processes: **care-api** (`src/server.ts` — public `:3001` under `/api`, internal `:3101`
 under `/internal`) and **care-worker** (`src/worker.ts` — [ADR 0008](./docs/adr/0008-care-worker-component.md)).
@@ -76,8 +76,8 @@ npm run test:infra:down
 | [CLAUDE.md](./CLAUDE.md) | binding rules: stack, layering, security, clinical rules, workflow |
 | [docs/INDEX.md](./docs/INDEX.md) | service docs router (architecture, runbook, quickstart, ADRs) |
 | [contracts/openapi.yaml](./contracts/openapi.yaml) | the HTTP API — source of truth |
-| [docs/architecture/](./docs/architecture/) | overview, api, data-model, rbac, availability, scheduling-slots, consultation-lifecycle, clinical-records, file-handling, help-articles, integration, resilience, infrastructure, deployment, capacity |
-| [docs/adr/](./docs/adr/) | service-level decisions (0001–0031) |
+| [docs/architecture/](./docs/architecture/) | overview, api, data-model, rbac, availability, scheduling-slots, consultation-lifecycle, clinical-records, file-handling, help-articles, ai-assist, integration, resilience, infrastructure, deployment, capacity |
+| [docs/adr/](./docs/adr/) | service-level decisions (0001–0036) |
 | `docs/<module>/` | per-module brainstorm, spec, task list, and manual QA, for example [docs/consultations/](./docs/consultations/) |
 
 Platform-wide docs (overview, deployment, capacity, integration, data ownership) live only in the hub —

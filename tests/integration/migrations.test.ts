@@ -16,6 +16,10 @@ import * as scheduleExceptionsMigration from "../../src/migrations/2026100812010
 import * as consultationTypesMigration from "../../src/migrations/20261008120200_create_consultation_types";
 import * as auditReadIndexesMigration from "../../src/migrations/20261009120000_add_audit_logs_read_indexes";
 import * as consultationsMigration from "../../src/migrations/20261011130000_create_consultations";
+import * as followupUrgentReviewMigration from "../../src/migrations/20261212120100_add_followup_reason_urgent_review";
+import * as aiDraftsMigration from "../../src/migrations/20261212130000_create_ai_drafts";
+import * as aiRetentionMigration from "../../src/migrations/20261212140000_add_ai_retention_grants_and_indexes";
+import * as aiParseCapMigration from "../../src/migrations/20261213090000_add_ai_drafts_parse_cap_index";
 import * as notificationOutboxMigration from "../../src/migrations/20261011130100_create_notification_outbox";
 import * as outboxDeliveryMigration from "../../src/migrations/20261012120000_notification_outbox_delivery";
 import * as outboxPendingCreatedAtMigration from "../../src/migrations/20261015120000_notification_outbox_pending_created_at_index";
@@ -302,6 +306,8 @@ describe("migrations + pool session settings (integration: real Postgres)", () =
             // consultations reference consultation_types and the outbox references consultations, so those go before them.
             // The records tables reference consultations (and consultations reference medical_records back): they go first.
             await doctorDiscoveryIndexesMigration.down(migrator);
+            await aiRetentionMigration.down(migrator);
+            await aiDraftsMigration.down(migrator);
             await uploadIntentsCommentMigration.down(migrator);
             await recordAttachmentsMigration.down(migrator);
             await followUpFkMigration.down(migrator);
@@ -338,6 +344,7 @@ describe("migrations + pool session settings (integration: real Postgres)", () =
             await scheduleExceptionsMigration.up(migrator);
             await consultationTypesMigration.up(migrator);
             await consultationsMigration.up(migrator);
+            await followupUrgentReviewMigration.up(migrator);
             await notificationOutboxMigration.up(migrator);
             await outboxDeliveryMigration.up(migrator);
             await reminderIndexMigration.up(migrator);
@@ -348,6 +355,9 @@ describe("migrations + pool session settings (integration: real Postgres)", () =
             await followUpFkMigration.up(migrator);
             await recordAttachmentsMigration.up(migrator);
             await uploadIntentsCommentMigration.up(migrator);
+            await aiDraftsMigration.up(migrator);
+            await aiParseCapMigration.up(migrator);
+            await aiRetentionMigration.up(migrator);
         }
         const result = await migrator.raw<{ rows: Array<{ name: string }> }>(
             "SELECT indexname AS name FROM pg_indexes WHERE tablename = 'doctor_profiles' AND indexname = 'uq_doctor_profiles_user_id'",
@@ -407,6 +417,8 @@ describe("migrations + pool session settings (integration: real Postgres)", () =
         expect(await names("notification_outbox", "constraints")).toEqual(expectedOutboxConstraints);
         expect(await names("notification_outbox", "indexes")).toEqual(expectedOutboxIndexes);
 
+        await aiRetentionMigration.down(migrator);
+        await aiDraftsMigration.down(migrator);
         await uploadIntentsCommentMigration.down(migrator);
         await recordAttachmentsMigration.down(migrator);
         await followUpFkMigration.down(migrator);
@@ -424,6 +436,7 @@ describe("migrations + pool session settings (integration: real Postgres)", () =
             "SELECT to_regclass('public.consultations')::text AS consultations, to_regclass('public.notification_outbox')::text AS outbox");
         expect(absent.rows[0]).toEqual({ consultations: null, outbox: null });
         await consultationsMigration.up(migrator);
+        await followupUrgentReviewMigration.up(migrator);
         await notificationOutboxMigration.up(migrator);
         await outboxDeliveryMigration.up(migrator);
         await reminderIndexMigration.up(migrator);
@@ -434,6 +447,9 @@ describe("migrations + pool session settings (integration: real Postgres)", () =
         await followUpFkMigration.up(migrator);
         await recordAttachmentsMigration.up(migrator);
         await uploadIntentsCommentMigration.up(migrator);
+        await aiDraftsMigration.up(migrator);
+        await aiParseCapMigration.up(migrator);
+        await aiRetentionMigration.up(migrator);
         expect(await names("consultations", "indexes")).toEqual(expectedConsultationIndexes);
         expect(await names("notification_outbox", "constraints")).toEqual(expectedOutboxConstraints);
         expect(await names("notification_outbox", "indexes")).toEqual(expectedOutboxIndexes);

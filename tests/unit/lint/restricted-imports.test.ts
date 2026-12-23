@@ -112,6 +112,16 @@ const SNIPPETS: Array<{ id: string; filePath: string; code: string }> = [
         filePath: "src/lib/validation/__lint_probe__.ts",
         code: 'import { ToInt } from "./transforms";\nexport class Probe { @ToInt() value!: number; }\n',
     },
+    {
+        id: "openai-in-app",
+        filePath: "src/app/health/__lint_probe__.ts",
+        code: 'import OpenAI from "openai";\nexport const probe = OpenAI;\n',
+    },
+    {
+        id: "openai-in-adapter",
+        filePath: "src/lib/llm/openai.adapter.ts",
+        code: 'import OpenAI from "openai";\nexport const probe = OpenAI;\n',
+    },
 ];
 
 const RUNNER = `
@@ -203,6 +213,13 @@ describe("eslint.config.mjs restricted imports (F23)", () => {
         }
         expect(results["undici-in-fetcher"]).toEqual([]);
         expect(results["undici-in-identity-client"]).toEqual([]);
+    });
+
+    it("should report openai when it is imported outside the LLM adapter", () => {
+        expect(restricted("openai-in-app")).toEqual([
+            expect.objectContaining({ message: expect.stringContaining("openai is imported only in src/lib/llm/openai.adapter.ts") as string }),
+        ]);
+        expect(restricted("openai-in-adapter")).toEqual([]);
     });
 
     it("should report the global fetch anywhere in src, even in the fetcher", () => {

@@ -9,7 +9,7 @@ import type { AuthContext } from "../../../lib/types/types";
 import { validateBody, validateQuery } from "../../../lib/validation/validate";
 import { parsePositiveId } from "../../../pkg/utils/id";
 import { CancelDto, ConsultationCreateDto, GetConsultationQueryDto, ListConsultationsQueryDto, RescheduleDto } from "../dto/consultations.request.dto";
-import { ConsultationResponseDto } from "../dto/consultations.response.dto";
+import { BookedConsultationResponseDto, ConsultationResponseDto } from "../dto/consultations.response.dto";
 import type { Consultation } from "../entity/consultation.entity";
 import type { ConsultationQueriesService } from "../service/consultation-queries.service";
 import type { ConsultationsService } from "../service/consultations.service";
@@ -27,7 +27,8 @@ export class ConsultationsController {
         const auth = requireAuth(req);
         const dto = await validateBody(ConsultationCreateDto, req.body);
         const created = await this.commands.book(auth, dto.toInput(), idempotencyKey(req), hashBody(req.body));
-        sendSuccess(res, await this.render(auth, created), { status: 201 });
+        const rendered = await this.queries.renderOwn(auth, created);
+        sendSuccess(res, BookedConsultationResponseDto.from(rendered.consultation, { userId: auth.userId, role: auth.role }, rendered.view), { status: 201 });
     };
 
     list = async (req: Request, res: Response): Promise<void> => {

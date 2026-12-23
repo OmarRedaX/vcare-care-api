@@ -61,6 +61,17 @@ const EXPECTED_KEYS = [
     "bindings",
     "query",
     "sql",
+    // ai-assist
+    "instructions",
+    "prompt",
+    "input",
+    "output",
+    "content",
+    "complaint",
+    "overview",
+    "symptoms",
+    "apiKey",
+    "openaiApiKey",
 ];
 
 describe("lib/logger/redact", () => {

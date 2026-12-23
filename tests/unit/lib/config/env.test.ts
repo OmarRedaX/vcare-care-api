@@ -65,7 +65,11 @@ describe("lib/config/env parseEnv", () => {
             VIDEO_JOIN_TOKEN_TTL_SECONDS: 300,
             EMAIL_PROVIDER: "log",
             EMAIL_PROVIDER_BASE_URL: "https://api.resend.com",
+            AI_PROVIDER: "off",
+            AI_DAILY_TOKEN_BUDGET: 2_000_000,
+            AI_TRIAGE_GLOBAL_PER_MINUTE: 60,
             AUDIT_PARTITION_MONTHS_AHEAD: 2,
+            AUDIT_RETENTION_MONTHS: 72,
             CORS_ORIGINS: [],
             LOG_LEVEL: "info",
             RATE_LIMIT_FALLBACK_DIVISOR: 2,
@@ -340,6 +344,15 @@ describe("lib/config/env — access variables (spec §3.10)", () => {
             ]);
         }
     });
+
+    it("should bound AUDIT_RETENTION_MONTHS to 72..1200 and default it to 72", () => {
+        expect(parseEnv(secretsOnly()).AUDIT_RETENTION_MONTHS).toBe(72);
+        expect(parseEnv({ ...secretsOnly(), AUDIT_RETENTION_MONTHS: "72" }).AUDIT_RETENTION_MONTHS).toBe(72);
+        expect(parseEnv({ ...secretsOnly(), AUDIT_RETENTION_MONTHS: "1200" }).AUDIT_RETENTION_MONTHS).toBe(1200);
+        for (const value of ["71", "0", "-72", "1201", "72.5", "six"]) {
+            expect(captureInvalid({ ...secretsOnly(), AUDIT_RETENTION_MONTHS: value }).keys).toEqual(["AUDIT_RETENTION_MONTHS"]);
+        }
+    });
 });
 
 describe("verification storage and worker environment", () => {
@@ -439,5 +452,31 @@ describe("verification storage and worker environment", () => {
         expect(captureInvalid({ ...secretsOnly(), VIDEO_JOIN_TOKEN_TTL_SECONDS: "29" }).keys).toEqual(["VIDEO_JOIN_TOKEN_TTL_SECONDS"]);
         expect(captureInvalid({ ...secretsOnly(), VIDEO_JOIN_TOKEN_TTL_SECONDS: "3601" }).keys).toEqual(["VIDEO_JOIN_TOKEN_TTL_SECONDS"]);
         expect(parseEnv({ ...secretsOnly(), NO_SHOW_GRACE_MINUTES: "0" }).NO_SHOW_GRACE_MINUTES).toBe(0);
+    });
+});
+
+describe("lib/config/env AI keys (ai-assist spec 3.12)", () => {
+    const openai = { AI_PROVIDER: "openai", OPENAI_API_KEY: "synthetic-openai-key-0001", OPENAI_MODEL: "synthetic-model" };
+
+    it("should require the key and the model when AI_PROVIDER is openai", () => {
+        expect(captureInvalid({ ...secretsOnly(), AI_PROVIDER: "openai" }).keys).toEqual(["OPENAI_API_KEY", "OPENAI_MODEL"]);
+        expect(parseEnv({ ...secretsOnly(), ...openai })).toMatchObject(openai);
+    });
+
+    it("should refuse the fake provider when NODE_ENV is production", () => {
+        expect(parseEnv({ ...secretsOnly(), AI_PROVIDER: "fake" }).AI_PROVIDER).toBe("fake");
+        expect(captureInvalid({ ...secretsOnly(), ...resendEmail, NODE_ENV: "production", AI_PROVIDER: "fake" }).keys).toContain("AI_PROVIDER");
+    });
+
+    it.each(["OPENAI_BASE_URL", "OPENAI_CUSTOM_HEADERS"])("should refuse to boot when %s is set, whatever the provider", (key) => {
+        expect(captureInvalid({ ...secretsOnly(), [key]: "SYNTHETIC" }).keys).toEqual([key]);
+        expect(captureInvalid({ ...secretsOnly(), ...openai, [key]: "SYNTHETIC" }).keys).toEqual([key]);
+    });
+
+    it("should bound the token budget and the global triage limit", () => {
+        expect(parseEnv({ ...secretsOnly(), AI_DAILY_TOKEN_BUDGET: "0", AI_TRIAGE_GLOBAL_PER_MINUTE: "10000" })).toMatchObject({
+            AI_DAILY_TOKEN_BUDGET: 0, AI_TRIAGE_GLOBAL_PER_MINUTE: 10_000 });
+        expect(captureInvalid({ ...secretsOnly(), AI_DAILY_TOKEN_BUDGET: "-1" }).keys).toEqual(["AI_DAILY_TOKEN_BUDGET"]);
+        expect(captureInvalid({ ...secretsOnly(), AI_TRIAGE_GLOBAL_PER_MINUTE: "0" }).keys).toEqual(["AI_TRIAGE_GLOBAL_PER_MINUTE"]);
     });
 });

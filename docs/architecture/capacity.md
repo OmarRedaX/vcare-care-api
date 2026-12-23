@@ -4,7 +4,7 @@ owner: care-team
 service: care-service
 status: accepted
 diataxis: explanation
-last_verified: 2026-10-29
+last_verified: 2026-12-13
 tags: [architecture, capacity, sizing, load, storage, redis]
 related: [deployment, infrastructure, data-model, scheduling-slots, availability, adr-0009-audit-logs-monthly-partitions, adr-0010-next-available-lazy-cache-worker-refresh, adr-0024-next-available-rank-index-free-map-and-sweep, adr-0025-derived-name-index, hub-capacity]
 ---
@@ -57,16 +57,16 @@ Case 2 hydration reaching Identity and JWKS/service-token load are platform numb
 - **Load at peak:** ≈ 500 queries/s (restated from ≈ 400 on 2026-10-29: a search page costs 6 queries, one candidate or page query plus 5 page-view queries, see §10; slots 5 on a cache miss, lists 1–2; an index miss adds an inline batch of 5), ≈ 10 writes/s including
   audit and outbox rows. The unfiltered candidate query returns up to ≈ 2.5 k narrow rows (id, fee, years) from a partial index.
 - **Connections:** each `care-api` task opens up to `DATABASE_POOL_MAX` request connections **plus 1** for the
-  readiness probe pool (`application_name=care-api-probe`, foundation 2026-09-28); the worker is budgeted at 7
-  (its pool max is 6 since notifications, 2026-10-12); `care-migrate` uses 1 during a release.
+  readiness probe pool (`application_name=care-api-probe`, foundation 2026-09-28); the worker is budgeted at 11
+  (its pool max is 10 since the `ai-drafts` loop, 2026-12-12; 6 from 2026-10-12); `care-migrate` uses 1 during a release.
 
   | `DATABASE_POOL_MAX` | Per API task | 2 tasks + worker | 6 tasks + worker |
   |---|---|---|---|
-  | 20 (code default, `lib/config/env.ts`) | 21 | **49** | **133** |
-  | 10 (the value this derivation assumed on 2026-09-15; must then be set explicitly per task) | 11 | 29 | 73 |
+  | 20 (code default, `lib/config/env.ts`) | 21 | **53** | **137** |
+  | 10 (the value this derivation assumed on 2026-09-15; must then be set explicitly per task) | 11 | 33 | 77 |
 
   Either fits the 2 vCPU / 8 GB class. Which value production sets is not decided yet; until it is, the
-  code default (20) applies, and the hub roll-up (updated 2026-10-14 to "≈ 29–49 connections") covers both values (worker pool 6). At 10× (15–20 tasks) the default gives ≈ 320–425 connections, so the connection proxy in §7 is needed
+  code default (20) applies, and the hub roll-up must read "≈ 33–53 connections" (worker pool 10) to cover both values. At 10× (15–20 tasks) the default gives ≈ 320–425 connections, so the connection proxy in §7 is needed
   either way.
 
 | Table | Rows/year | ≈ bytes/row incl. indexes | Year 1 |
@@ -126,6 +126,28 @@ Known limitation (slice 3 review, 2026-10-23): one name query uses at most 5,000
 match list is cut and logged count-only as `availability_name_index_truncated`, without `meta.degraded`. It cannot happen at 2.5 k doctors and is
 reachable only above the 6 k bookable-doctors trigger in section 8, so lifting the limit belongs to that revisit. Rebuild cadence is bounded at boot:
 `AVAILABILITY_NAME_REFRESH_SECONDS` + `AVAILABILITY_SWEEP_INTERVAL_SECONDS` + 60 s must stay below the 900 s index TTL.
+
+## 11. AI assist (designed and built 2026-12-12; token figures are estimates)
+Design: [ai-assist.md](./ai-assist.md). Assumes one triage and one parse per booking (7.5 k/day) and, at most, one
+summary per consultation. Token sizes are estimates to be replaced by measured usage.
+
+| Call | Per day | Tokens in + out | Total tokens/day |
+|---|---|---|---|
+| triage + parse | ≤ 15 k | ≈ 800 + 300 | ≈ 16.5 M |
+| summary | ≤ 7.5 k | ≈ 4 000 + 600 | ≤ 34.5 M |
+
+- **Budget:** ≤ ≈ 51 M tokens/day at full use, ≈ 9 USD/day at `gpt-6-luna` list price (0.10 / 0.50 USD per million,
+  checked 2026-12-12). The code default `AI_DAILY_TOKEN_BUDGET=2000000` is for development; set ≈ 60 M in production.
+- **One account:** booking queues at most 5 parse jobs per patient per rolling 24 h (≤ 3 attempts each), so one account
+  spends at most ≈ 15 calls ≈ 75 k tokens/day on parses, under 4 % of the development budget.
+- **Triage peak** ≈ 37/min: raise `AI_TRIAGE_GLOBAL_PER_MINUTE` from 60 to 120 at design load.
+- **Worker:** peak ≈ 0.6 parses/s at ≈ 3 s each ≈ 2 calls in flight; the cap of 5 holds. Free slots are refilled while
+  jobs are in flight (for 30 s per tick, then it drains), so one 30 s timeout does not idle the other four.
+- **Retention purge:** ≤ ≈ 1.35 M drafts hold text at design load. A batch reads only that window: ≈ 0.26 s for the batch
+  that finds nothing, ≈ 2 ms for a full one (measured 2026-12-13, development machine, synthetic volume; statement
+  timeout 5 s).
+- **PostgreSQL:** `ai_drafts` ≤ 15 k rows/day, ≈ 11 GB/year before text is erased. Audit grows by up to ≈ 80 k
+  rows/day (≈ 30 GB/year) on top of ≈ 100 k rows/day.
 
 ## 10. As-built check (availability slice 2, 2026-10-23)
 Measured on a development machine with real Postgres and Redis, 2,500 bookable doctors among 20,000 profiles (the derivation inputs above are unchanged; these are checks, not new inputs):

@@ -37,8 +37,10 @@ describe("consultations contract conformance (integration: real responses agains
         }
     }
 
-    function expectConsultation(data: Record<string, unknown>, options: { complaint: boolean }): void {
-        const allowed = properties("Consultation");
+    /** `booked` is the booking 201 (`BookedConsultation`): the consultation plus the required `emergencyMessage`. */
+    function expectConsultation(data: Record<string, unknown>, options: { complaint: boolean; booked?: boolean }): void {
+        const allowed = [...properties("Consultation"), ...(options.booked === true ? ["emergencyMessage"] : [])];
+        expect(Object.keys(data).includes("emergencyMessage")).toBe(options.booked === true);
         const required = inlineLists(schemaBlock("Consultation"), "required")[0] ?? [];
         for (const key of required) expect(Object.keys(data)).toContain(key);
         for (const key of Object.keys(data)) expect(allowed).toContain(key);
@@ -73,7 +75,8 @@ describe("consultations contract conformance (integration: real responses agains
     it("should conform on book: 201 with the Consultation shape, 400, 401, 403, 404, 409, 422", async () => {
         const created = await h.book();
         conforms(created, "/api/consultations", "post", 201);
-        expectConsultation(expectSuccessEnvelope(created.body) as Record<string, unknown>, { complaint: true });
+        expectConsultation(expectSuccessEnvelope(created.body) as Record<string, unknown>, { complaint: true, booked: true });
+        expect(created.body.data.emergencyMessage).toBeNull();
         expect(created.body.data).toMatchObject({ status: "booked", cancelledAt: null, cancelledBy: null, cancelReason: null, needsAdminFollowup: false });
         conforms(await h.call("post", "/api/consultations", "patient", { ...bookingBody(), nope: 1 }, { "Idempotency-Key": randomUUID() }), "/api/consultations", "post", 400, "ValidationFailed");
         conforms(await h.call("post", "/api/consultations", undefined, bookingBody(), { "Idempotency-Key": randomUUID() }), "/api/consultations", "post", 401, "Unauthorized");

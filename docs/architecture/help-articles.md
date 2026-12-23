@@ -4,7 +4,7 @@ owner: care-team
 service: care-service
 status: accepted
 diataxis: explanation
-last_verified: 2026-10-29
+last_verified: 2026-12-14
 tags: [architecture, help-articles, help-center, rag, rbac]
 related: [data-model, api, rbac, future, capacity, system-design, adr-0027-help-articles-shape-and-access, adr-0028-help-corpus-read-path-for-phase-2, hub-data-ownership]
 ---
@@ -14,7 +14,7 @@ related: [data-model, api, rbac, future, capacity, system-design, adr-0027-help-
 The help center: admin-authored articles that patients and doctors read, and the Phase-2 RAG corpus.
 Service-scope (hub ADR 0008). Decided in `/system-design` on 2026-10-29 (ADRs
 [0027](../adr/0027-help-articles-shape-and-access.md) and [0028](../adr/0028-help-corpus-read-path-for-phase-2.md)).
-The module is **not built yet**; it is the last unbuilt module and goes through `/brainstorm` → `/update-docs`.
+The module is **built** (2026-10-29); only the Phase-2 corpus read path (section 6) is not.
 Table DDL stays in [data-model.md](./data-model.md) (`help_articles`); routes in [api.md](./api.md) and the contract.
 
 ## 1. Context

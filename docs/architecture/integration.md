@@ -4,7 +4,7 @@ owner: care-team
 service: care-service
 status: draft
 diataxis: explanation
-last_verified: 2026-10-23
+last_verified: 2026-12-14
 tags: [integration, identity, service-token, case-1, case-2, case-3, case-4, notifications]
 related: [resilience, rbac, runbook, adr-0004-cross-service-failure-policies, adr-0011-notification-outbox-and-reminders, adr-0012-doctor-reinstatement, adr-0021-identity-sync-engine-module, admin-doctors-spec, consultations-spec, future, hub-adr-0006-doctor-account-status-via-care-only, hub-adr-0009-doctor-reinstatement-via-care, hub-adr-0010-notification-contact-lookup]
 ---
@@ -52,8 +52,9 @@ The acting admin travels as data (`actorUserId`) for Identity's audit trail; it 
 `SERVICE_CLIENT_SECRET` has no default and is never logged.
 
 **Inbound:** `GET /internal/doctors/{userId}/summary` on Care's internal listener requires `typ=service`,
-`aud` ∋ `vcare-care`, scope `doctors:read`. No MVP service client holds `doctors:read`; the endpoint serves admin
-tooling and the Phase-2 AI service once a client is provisioned in Identity.
+`aud` ∋ `vcare-care`, scope `doctors:read`. It is **designed in the contract, not built** (nothing is mounted, `404`).
+No MVP service client holds `doctors:read`; it is meant for admin tooling and the Phase-2 AI service once a client is
+provisioned in Identity.
 
 ## Case 1 — Verification unlocks the account (retry, report pending)
 Triggers: `PATCH /admin/applications/:id/approve` (→ `active`), `/reject` (→ `rejected`), `/reopen` and a doctor's
