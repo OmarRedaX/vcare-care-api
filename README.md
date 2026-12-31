@@ -19,9 +19,8 @@ center, and the audit log.
 > Phase-2 AI service.
 >
 > **Not yet proven end to end:** nothing is deployed, no real email has been sent through Resend, the video join has
-> not been tried from a browser (there is no client), doctor approval and suspension have only been tested
-> against a fake Identity, and the LLM features have never run against real OpenAI (`AI_PROVIDER=off` by default,
-> synthetic data only).
+> not been tried from a browser (there is no client), and the LLM features have never run against real OpenAI
+> (`AI_PROVIDER=off` by default, synthetic data only).
 
 ## Stack
 

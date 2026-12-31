@@ -4,7 +4,7 @@ owner: care-team
 service: care-service
 status: draft
 diataxis: tutorial
-last_verified: 2026-11-15
+last_verified: 2026-12-31
 tags: [tutorial, getting-started, care, docker, health]
 related: [infrastructure, api, integration, scheduling-slots, foundation-spec, access-spec, runbook]
 ---
@@ -16,7 +16,7 @@ From zero to a running service on your machine, then (once the modules exist) to
 > **Built today (foundation 2026-09-28, access 2026-10-02, specialties 2026-10-04, doctors 2026-10-05, verification 2026-10-08, schedules 2026-10-09, patients 2026-10-11):** both listeners, the four health
 > probes, migrations (incl. `audit_logs`, the app database role, and the `specialties` table with its 20-row synthetic
 > starter catalog), user-token verification against Identity's JWKS, the worker with its `audit-partitions` loop, and
-> the specialty catalog routes, doctor onboarding, and verification (verified document upload, submission, admin queue and decision, the `identity-sync` and `upload-intent-purge` worker loops), and the doctor's working hours, exceptions and consultation types (`/api/doctors/me/{working-hours,exceptions,consultation-types}`), and the patient's own profile (`GET/PATCH /api/patients/me`; `scripts/curl-test-patients.sh`, fake-JWKS helper `scripts/patients-qa-fake-identity.mjs`). They need a user token from a running Identity — see `scripts/curl-test-specialties.sh`, `scripts/curl-test-verification.sh` and `scripts/curl-test-schedules.sh` for full examples (the schedules script mints tokens through the fake-JWKS helper `scripts/schedules-qa-fake-identity.mjs` when no Identity is running; its header lists the start-up steps). Case 1 additionally needs an Identity that serves `/internal/users` and `/internal/users/{id}/status`; real Identity does not yet (its internal-users module is pending), so use a contract-compliant shim, or accept `202 identitySync: pending`. Steps 1–3 work now. Steps 4–9 are marked `(planned)`: they show the intended shape once the business
+> the specialty catalog routes, doctor onboarding, and verification (verified document upload, submission, admin queue and decision, the `identity-sync` and `upload-intent-purge` worker loops), and the doctor's working hours, exceptions and consultation types (`/api/doctors/me/{working-hours,exceptions,consultation-types}`), and the patient's own profile (`GET/PATCH /api/patients/me`; `scripts/curl-test-patients.sh`, fake-JWKS helper `scripts/patients-qa-fake-identity.mjs`). They need a user token from a running Identity — see `scripts/curl-test-specialties.sh`, `scripts/curl-test-verification.sh` and `scripts/curl-test-schedules.sh` for full examples (the schedules script mints tokens through the fake-JWKS helper `scripts/schedules-qa-fake-identity.mjs` when no Identity is running; its header lists the start-up steps). Case 1 additionally needs an Identity that serves `/internal/users` and `/internal/users/{id}/status` (real Identity does), with a `care-service` client that holds `users:read users:status:write`. Steps 1–3 work now. Steps 4–9 are marked `(planned)`: they show the intended shape once the business
 > modules are built through the workflow. All ids and text below are synthetic.
 
 ## 1. Prerequisites
@@ -149,7 +149,7 @@ curl -s -X PATCH http://localhost:3001/api/admin/applications/12/approve \
 ```
 - `200` → Identity confirmed the account is `active`; the doctor becomes bookable once they have hours and a type.
 - `202` with `identitySync: "pending"` → Identity was unreachable; the decision is kept and a retry job runs.
-  The doctor stays **unbookable** until synced. Stop your Identity fake to see this path; `node dist/worker.js --once identity-sync` retries once. Against real Identity today this is always the outcome (its internal status route is not deployed yet).
+  The doctor stays **unbookable** until synced. Stop your Identity fake to see this path; `node dist/worker.js --once identity-sync` retries once.
 - `409` with `Retry-After: 5` → the account is still `pending` from a resubmit/reopen that has not reached Identity; retry after the sync.
 
 ## 6. Search doctors (built 2026-10-23; needs a token from step 4)
