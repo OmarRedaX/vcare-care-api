@@ -6,7 +6,8 @@ export const DERIVED_AVAILABILITY_PREFIXES = ["slots-ver:", "slots:", "next-avai
 /** Connects the app's lazy client (the server does this at boot) and waits until it reports `ready`. */
 export async function ensureRedisReady(client: Redis = redis): Promise<void> {
     if (client.status === "wait") {
-        await client.connect();
+        // A slow first handshake rejects `connect()` while `retryStrategy` keeps dialling, so wait for `ready` below instead.
+        await client.connect().catch(() => undefined);
     }
     if (client.status !== "ready") {
         await new Promise<void>((resolve, reject) => {
