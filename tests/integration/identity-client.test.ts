@@ -24,6 +24,12 @@ describe("Identity client with real Redis", () => {
         fake.options.batchFailures = 2;
         expect((await client.getUsersBatch([42, 999], "integration-r")).users.has(42)).toBe(true);
     });
+    it("evicts the cached profile when a status change is applied, so the next read sees the new status", async () => {
+        fake.users.set(43, { id: 43, fullName: "Synthetic Applicant", avatarUrl: null, status: "pending" });
+        expect((await client.getUsersBatch([43], "integration-r")).users.get(43)?.status).toBe("pending");
+        expect((await client.setUserStatus(43, "active", "synthetic reason", 1, "integration-r")).outcome).toBe("applied");
+        expect((await client.getUsersBatch([43], "integration-r")).users.get(43)?.status).toBe("active");
+    });
     it("stops on provider 409 and degrades when the provider is down", async () => {
         fake.options.forceConflict = true;
         expect(await client.setUserStatus(42, "rejected", "synthetic reason", 1, "integration-r"))

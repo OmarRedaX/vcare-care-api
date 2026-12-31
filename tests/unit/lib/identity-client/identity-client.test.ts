@@ -76,6 +76,21 @@ describe("IdentityClient", () => {
         expect(directSetex).not.toHaveBeenCalled();
     });
 
+    it("should still report applied when evicting the cached profile fails", async () => {
+        const del = jest.fn().mockRejectedValue(new Error("down"));
+        const redis = { status: "ready", del } as unknown as Redis;
+        expect(await make(url, { redis }).setUserStatus(1, "active", "review", 7, "evict-r", 1)).toEqual({ outcome: "applied", attemptsMade: 1 });
+        expect(del).toHaveBeenCalledWith("identity:user:1");
+    });
+
+    it("should keep the cached profile when Identity does not apply the change", async () => {
+        const del = jest.fn();
+        const redis = { status: "ready", del } as unknown as Redis;
+        fake.options.forceConflict = true;
+        expect((await make(url, { redis }).setUserStatus(1, "rejected", "review", 7, "evict-r", 1)).outcome).toBe("rejected-transition");
+        expect(del).not.toHaveBeenCalled();
+    });
+
     it("should still return users when the pipeline write fails", async () => {
         const redis = { status: "ready", mget: jest.fn().mockResolvedValue([null]), pipeline: jest.fn(() => ({ setex: jest.fn(), exec: jest.fn().mockRejectedValue(new Error("down")) })) } as unknown as Redis;
         const result = await make(url, { redis }).getUsersBatch([1], "pipe-r");

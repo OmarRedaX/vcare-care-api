@@ -46,7 +46,10 @@ export class IdentityClient {
                         const envelope = await validateBody(StatusEnvelopeDto, response.body, { unknownMembers: "strip" });
                         if (envelope.data.id !== userId || envelope.data.status !== status || !Number.isFinite(Date.parse(envelope.data.updatedAt))) {
                             last = "MalformedResponse";
-                        } else return { outcome: "applied", attemptsMade };
+                        } else {
+                            await this.evictCachedUser(userId);
+                            return { outcome: "applied", attemptsMade };
+                        }
                     } catch { last = "MalformedResponse"; }
                 } else if (response.statusCode === 409) {
                     // The provider owns this transition; malformed error bodies are not a safe rejection signal.
@@ -62,6 +65,14 @@ export class IdentityClient {
         // Identity answered "this request can never succeed" (validation, forbidden, unprocessable): retrying cannot fix it.
         if (PERMANENT_STATUS_CODES.has(last)) return { outcome: "permanent", errorCode: last, attemptsMade };
         return { outcome: "transient", errorCode: last, attemptsMade };
+    }
+
+    /** An applied status change makes the hydration entry wrong (search hides a non-active doctor), so drop it instead of waiting out the TTL. */
+    private async evictCachedUser(userId: number): Promise<void> {
+        const redis = resolveRedis(this.options.redis);
+        if (!isRedisUsable(redis)) return;
+        try { await withRedis(redis, () => redis.del(`identity:user:${userId}`)); }
+        catch { /* Redis is Tier 2: the sync stands, and the 300 s TTL still bounds the stale entry. */ }
     }
 
     async getUsersBatch(ids: number[], requestId: string): Promise<BatchResult> {
