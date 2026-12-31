@@ -23,7 +23,7 @@ center, and the audit log.
 > a two-participant video call in a browser through self-hosted LiveKit, medical record with attachment, access
 > refusals, and suspension and reinstatement.
 >
-> **Providers, 2026-12-31:** Resend accepted one booking confirmation sent with its test sender. An OpenAI triage
+> **Providers, 2026-12-31:** one booking confirmation sent through Resend's test sender arrived in the inbox. An OpenAI triage
 > call reached the API and was refused for lack of account credit, and Care answered `503 AiUnavailable`.
 >
 > **Not yet proven:** nothing is deployed, no verified email sender domain exists, video has only been tried on one
