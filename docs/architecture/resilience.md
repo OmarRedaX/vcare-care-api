@@ -4,7 +4,7 @@ owner: care-team
 service: care-service
 status: draft
 diataxis: explanation
-last_verified: 2026-12-14
+last_verified: 2026-12-31
 tags: [resilience, retries, timeouts, idempotency, alerting, durable-jobs, outbox, postgres, redis]
 related: [integration, runbook, scheduling-slots, infrastructure, deployment, foundation-spec, adr-0004-cross-service-failure-policies, adr-0006-health-split-redis-tier-2, adr-0008-care-worker-component, adr-0011-notification-outbox-and-reminders, adr-0012-doctor-reinstatement, adr-0021-identity-sync-engine-module, adr-0026-discovery-degradation-when-redis-is-down, availability, admin-doctors-spec, ai-assist]
 ---
@@ -75,6 +75,9 @@ errors, a `401` after the one token refresh and a malformed `200` stay transient
   emit `identity_hydration_degraded`. The endpoint still returns 200.
 - Redis down: every id is a miss; one batched Identity call per page still bounds load; if both are down, the
   response still renders without names.
+- An **applied** status change (Cases 1, 3 and 4) deletes that user's `identity:user:<id>` entry, so the next read sees
+  the new status. If Redis refuses the delete, the sync still succeeds and the TTL bounds the stale entry. A read that was
+  already in flight can still write the old status back for one TTL.
 - Hydration never runs on the booking path.
 
 ## Cases 1, 3 and 4 — durable retry jobs (`identity_sync_jobs`)

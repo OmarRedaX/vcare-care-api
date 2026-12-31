@@ -23,9 +23,6 @@ center, and the audit log.
 > a two-participant video call in a browser through self-hosted LiveKit, medical record with attachment, access
 > refusals, and suspension and reinstatement.
 >
-> **Known issue:** approval does not clear the cached Identity profile, so a doctor read while `pending` can stay
-> hidden from search for up to 5 minutes after approval.
->
 > **Not yet proven:** nothing is deployed, no real email has been sent through Resend, video has only been tried on
 > one machine (no TURN, no client app), and the LLM features have never run against real OpenAI
 > (`AI_PROVIDER=off` by default, synthetic data only).
