@@ -23,8 +23,11 @@ center, and the audit log.
 > a two-participant video call in a browser through self-hosted LiveKit, medical record with attachment, access
 > refusals, and suspension and reinstatement.
 >
-> **Not yet proven:** nothing is deployed, no real email has been sent through Resend, video has only been tried on
-> one machine (no TURN, no client app), and the LLM features have never run against real OpenAI
+> **Providers, 2026-12-31:** Resend accepted one booking confirmation sent with its test sender. An OpenAI triage
+> call reached the API and was refused for lack of account credit, and Care answered `503 AiUnavailable`.
+>
+> **Not yet proven:** nothing is deployed, no verified email sender domain exists, video has only been tried on one
+> machine (no TURN, no client app), and the LLM features have never had a real model response
 > (`AI_PROVIDER=off` by default, synthetic data only).
 
 ## Stack
